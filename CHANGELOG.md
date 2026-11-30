@@ -9,6 +9,87 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.1.1] — 2026-11-30
+
+Two retarget bugs reported on the reference clip, both fixed. A clip analysed
+by 4.1.0 is analysed again on first open (the cache is keyed on the version, and
+the turn correction is part of the analysis).
+
+### Fixed
+
+- **A turn read in mirror no longer puts a forward arm behind the back.** At
+  5.5–6.0 s the dancer turns side-on and swings her left arm across her chest;
+  RTMW3D placed her left shoulder 0.5 m *behind* the right — the turn mirrored,
+  flickering to the right reading for single frames — so the 3D skeleton's arm,
+  and the G1's, went behind her back. A side-on body looks the same in one image
+  whichever way it turned, but which way the toes point across the image needs
+  no depth. New `core.lifting.unmirror_turns`, run over each tracked person after
+  a video's analysis (and per person, per frame, for a photograph or the
+  webcam): where the
+  torso faces one way and both feet point the other — a twist of 70° or more,
+  past any pose; an ordinary 40° counter-twist is left alone — the shoulders
+  swap depth about their midpoint and each arm and hand moves with its
+  shoulder; the head, hips and legs are untouched. The correction is carried up
+  to 0.2 s into neighbouring frames that keep the same mirrored reading, which
+  covers the frames where the feet cannot judge. On the clip it acts on frames
+  162–181 and nowhere else. Through the move the skeleton's left wrist is in
+  front of the chest in 16 frames of 16 (4 in 4.1.0), and the G1's in front of
+  its torso in 16 (1 in 4.1.0) — see the known limits for how far.
+- **The G1's arm no longer stays wound up after reaching past its range.** With
+  the arm now correctly across the chest — further than the G1's shoulder roll
+  goes — the solver, starting each frame from the last, pinned the shoulder at
+  its limits and stayed there for over a second after her arm came down. When a
+  shoulder joint is at a limit, the frame is also solved from the arms at rest,
+  and that answer kept if clearly closer (by 15% and 1 cm; taken whenever merely
+  closer, it flipped between near-equal poses at 64% of motor speed).
+- **Feet planted on the floor are flat.** The G1's soles slanted wherever the
+  dancer stood — a median 22° on the clip, over 5° in 98% of planted frames;
+  now 0.1°, and 3%. Causes, in the order found: nothing set the foot's roll
+  (heel and toe lie on one line; two sole-edge points now do); its pitch copied
+  the model's foot keypoints, which put the toes about 9° under the heel on a
+  flat foot — that slope is now measured on the clip's planted feet and taken
+  out of every foot (`foot_bias`), and a moving foot's pitch is capped at 30°
+  (pointing at the camera mid-step, the lifted foot asked for up to 87°); the
+  foot's points hung from the human's ankle, so wherever the robot's ankle could
+  not be exactly there the foot turned to make up the distance — they now hang
+  from the robot's ankle and set only its angle; and a foot that is still in the
+  image (`foot_plant`, from 2D speed — under a low camera the nearer foot always
+  lifts lower, so height cannot tell) is held level by the whole leg, so a
+  stance wider than the ankle's ±15° of roll narrows a little instead of
+  standing the robot on the edge of its foot.
+- **The solver no longer loses a correction to a joint at its limit.** Each
+  step was solved as if there were no limits and clipped afterwards, so a
+  correction given to a joint already at its limit was discarded and no other
+  joint took it up — why a wide-stance sole stayed tilted at any weight. Leg
+  joints a limit stops are now taken out and the step solved again. Not the
+  arms: freed the same way, an arm past the shoulder-roll limit detoured
+  overhead.
+- The retarget's reported miss counts only what is asked for (a planted foot's
+  heading is not): 2.7 cm median on the clip.
+
+### Known limits
+
+Measured on the reference clip, through the same keypoint smoothing as the
+window and `alchemypose retarget`:
+
+- From 5.1 s to 5.9 s the G1's left arm holds a twist (shoulder yaw near
+  −2.4 rad, elbow straight) carried in from frames where the wrist was barely
+  seen; 4.1.0 had it too. Its wrist is now in front of its torso through the
+  move (16 frames of 16, against 1), but only 1–3 cm, where the dancer's
+  reaches 10–28 cm. Re-solving on a twisted shoulder shortened it but added a
+  56% speed spike, so it waits for a twist-aware arm solve.
+- The hips keep RTMW3D's depth order through a mirrored turn, so the pelvis
+  faces the old way for about half a second and the waist twists ~50° to make
+  up the chest; the exported root yaw is off by as much there.
+- A planted sole is level, but not always down: 24% of planted samples hover
+  more than 2 cm (33% in 4.1.0), where the two legs lift to different lengths.
+- A foot is planted by its speed in the image, so a panning camera unplants it.
+- A photograph has no motion to tell a planted foot by, and too few feet to
+  measure the bias, so a single image's G1 keeps the model's foot angle.
+- A foot mid-step near the floor still tilts with the dancer's foot as the model
+  reads it (capped at 30°), and the export's smoothed root height lets such a
+  toe dip up to 1 cm under the floor (MuJoCo check: −1.0 cm, at 0.8 s).
+
 ## [4.1.0] — 2026-11-27
 
 v4.1 — reference motion to train a G1 policy from, and a corrected retarget.
@@ -609,7 +690,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/kouya-marino/AlchemyPose/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/kouya-marino/AlchemyPose/compare/v2.0.0...v3.0.0

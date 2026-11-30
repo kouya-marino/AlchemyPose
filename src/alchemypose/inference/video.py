@@ -34,6 +34,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from alchemypose import __version__
+from alchemypose.core.lifting import unmirror_turns
 from alchemypose.core.schema import Camera, PoseFrame, PoseResult
 from alchemypose.core.serialize import from_json, to_json
 from alchemypose.core.topology import COCO_WHOLEBODY_133
@@ -133,7 +134,8 @@ def analyse_video(
 
     return PoseResult(
         topology=COCO_WHOLEBODY_133,
-        frames=renumber_by_presence(tuple(frames)),
+        # Turns RTMW3D read in mirror, corrected per person across the clip.
+        frames=unmirror_turns(renumber_by_presence(tuple(frames))),
         source=info.path,
         model=engine.model_name,
         camera=Camera.default_for(info.width, info.height),

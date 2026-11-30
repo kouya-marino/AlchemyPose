@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.1.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.1.1-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.1.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.1.1 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.1.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.1.1`, and the subcommands further down do the same
 work with no window at all.
 
 From source instead, if you have access to the repository:
@@ -254,16 +254,34 @@ directions: every human limb is rebuilt on the robot's own link lengths, from it
 hips and shoulders, and the robot's knees, ankles, feet, shoulders, elbows, wrists and
 hands are solved onto those targets inside its joint limits. Rigid end segments are
 matched as frames — the torso by its up and across axes, each foot by its heel-to-toe
-line — so the robot is never asked for two foot points its rigid foot cannot reach at
-once. The torso's facing goes into the pelvis; the joint angles are relative to it.
+line and the two edges of its sole, hung from the robot's own ankle so they set its
+angle and nothing else. A foot that is still in the video is planted: its sole is held
+level, and the hip and knee help when the ankle runs out of roll, so in a wide stance
+the robot stands a little narrower rather than on the edge of its foot. (A single
+photograph has no motion to tell a planted foot by, so there the foot keeps the
+model's angle.) The torso's facing goes into the pelvis; the joint angles are relative
+to it.
 
 **How well, on the reference dance clip** (300 frames, Linux): the robot's points land
-a median 3.6 cm from their targets (8.7 cm at the 95th percentile, which is where the
-tracked right arm glitches), in about 30 s for the clip. A perfectly neutral human —
-arms and legs hanging straight — comes out as the robot's own neutral pose, within
-3 mm. The fastest joint peaks at 45% of its motor's rated speed, so the dance fits the
-robot as recorded. The G1's ankle roll travels only ±15°, and reaches that limit in
-about a fifth to a third of the clip's frames.
+a median 2.7 cm from their targets (7.8 cm at the 95th percentile), in about 30 s for
+the clip. A perfectly neutral human — arms and legs hanging straight — comes out as the
+robot's own neutral pose, within 3 mm. The fastest joint peaks at 45% of its motor's
+rated speed, so the dance fits the robot as recorded. Where the dancer's foot is
+planted, the G1's sole is level to a median 0.1° (over 5° in 3% of planted frames,
+where the foot is hidden or the legs cross).
+
+*Corrected in 4.1.1:* through 4.1.0 the G1's planted soles slanted — a median 22° on
+this clip, toes down and rolled. The model's foot keypoints put the toes about 9° under
+the heel on a flat foot, and the robot copied it; nothing set the foot's roll at all,
+because heel and toe lie on one line; and the solver dropped any correction that fell
+to a joint already at its limit, so in a wide stance the hip never helped the ankle.
+And from 5.5 s, where the dancer turns side-on and swings her left arm across her
+chest, RTMW3D read the turn in mirror — chest facing the wrong way, the arm behind her
+back — and the robot followed. A side-on body looks the same in one image turned
+either way; the feet settle it, since which way the toes point across the image needs
+no depth. Where the torso faces one way and both feet clearly the other, a twist no
+pose makes, the shoulders' depths are swapped back, each arm moving with its shoulder,
+and the correction is carried across the frames in between where the model flickers.
 
 *Corrected in 4.1.0:* 4.0.0 said here that the ankle roll sat at its limit "for most of
 the clip" because of the dancer's wide stance. The stance was not the cause. The
@@ -293,14 +311,14 @@ BeyondMimic, ASAP or Isaac Lab's tracking tasks).
 
 ```console
 $ alchemypose retarget dance.mp4 --npz dance_g1.npz --csv dance_g1.csv --check
-300 frames at 30 fps · median miss 3.6 cm · peak 45% of right_shoulder_yaw_joint speed · slowed 1.00x · root fixed
+300 frames at 30 fps · median miss 2.7 cm · peak 45% of right_shoulder_yaw_joint speed · slowed 1.00x · root fixed
 Wrote dance_g1.npz
 Wrote dance_g1.csv
 BeyondMimic: python scripts/csv_to_npz.py --input_file dance_g1.csv --input_fps 30 --output_name dance_g1 --headless
 300 frames played through MuJoCo (kinematics only)
   link positions vs this package's FK: worst 0.001 mm
-  lowest point: -0.2 cm; frames >1 cm under the floor: 0
-  frames with self-contact: 74 (e.g. left_hip_roll_link / left_wrist_yaw_link)
+  lowest point: -1.0 cm; frames >1 cm under the floor: 0
+  frames with self-contact: 67 (e.g. left_hip_roll_link / left_wrist_yaw_link)
   joint samples outside the MJCF's ranges: 0
 ```
 
@@ -618,12 +636,12 @@ QT_QPA_PLATFORM=offscreen pytest tests/gui -m gui
 pytest tests/integration -m models    # skipped unless weights are cached
 ```
 
-At the time of writing that is 705 tests. On a machine with the weights cached they
+At the time of writing that is 722 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-703 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
+720 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights the same Linux run reports 690 passed and 15 skipped (the extra two parse the
+weights the same Linux run reports 707 passed and 15 skipped (the extra two parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
 their own clips with PyAV (a `dev` dependency) and never touch a file on disk beyond

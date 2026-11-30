@@ -326,3 +326,136 @@ def test_a_neutral_human_gives_the_robots_neutral_pose() -> None:
     rest = G1.forward(np.zeros(29))
     separation = np.linalg.norm(_point(poses, "l_ankle") - _point(poses, "r_ankle"))
     assert separation == pytest.approx(np.linalg.norm(_point(rest, "l_ankle") - _point(rest, "r_ankle")), abs=0.01)
+
+
+# ------------------------------------------------------------- planted feet
+
+from alchemypose.core.schema import PersonPose, PoseFrame  # noqa: E402
+
+
+def _wide_stance_with_sloped_feet(splay_deg: float = 22.0, slope_deg: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
+    """Legs splayed wider than a G1 ankle can roll (15 degrees), toes lifted ``slope_deg`` under the heel.
+
+    The slope is what RTMW3D's foot keypoints do on a flat-footed dancer: the
+    toes come out about 9 degrees under the heel whichever way the foot points.
+    """
+    kp, scores = _standing()
+    for side, hip, knee, ankle, toes, heel in (
+        (1, rt.L_HIP, rt.L_KNEE, rt.L_ANKLE, (rt.L_BIG_TOE, rt.L_SMALL_TOE), rt.L_HEEL),
+        (-1, rt.R_HIP, rt.R_KNEE, rt.R_ANKLE, (rt.R_BIG_TOE, rt.R_SMALL_TOE), rt.R_HEEL),
+    ):
+        a = np.radians(splay_deg)
+        down = np.array([0.0, side * np.sin(a), -np.cos(a)])
+        kp[knee] = kp[hip] + 0.3 * down
+        kp[ankle] = kp[knee] + 0.3 * down
+        s = np.radians(slope_deg)
+        kp[heel] = kp[ankle] + np.array([-0.07, 0.0, -0.04])
+        kp[toes[0]] = kp[toes[1]] = kp[heel] + 0.21 * np.array([np.cos(s), 0.0, -np.sin(s)])
+    return kp, scores
+
+
+def _sole_tilt_deg(q: np.ndarray, link: str) -> float:
+    return float(np.degrees(np.arccos(np.clip(G1.forward(q)[link][2, 2], -1.0, 1.0))))
+
+
+def test_a_planted_foot_is_flat_even_when_the_lifted_toes_slope_and_the_stance_is_wide() -> None:
+    kp, scores = _wide_stance_with_sloped_feet()
+    q = np.zeros(29)
+    for _ in range(10):
+        q, _ = RETARGET.solve(kp, scores, q, plant=(1.0, 1.0))
+    for link in ("left_ankle_roll_link", "right_ankle_roll_link"):
+        assert _sole_tilt_deg(q, link) < 3.0, f"{link} slants {_sole_tilt_deg(q, link):.1f} degrees"
+
+
+def test_a_lifted_foot_keeps_the_dancers_foot_angle() -> None:
+    kp, scores = _wide_stance_with_sloped_feet(splay_deg=5.0, slope_deg=20.0)
+    q = np.zeros(29)
+    for _ in range(10):
+        q, _ = RETARGET.solve(kp, scores, q, plant=(0.0, 0.0))
+    # Toes down: positive pitch of the foot, not flattened.
+    assert _sole_tilt_deg(q, "left_ankle_roll_link") > 12.0
+
+
+def _person(feet_at: np.ndarray) -> PersonPose:
+    kp = np.zeros((K, 2), dtype=np.float32)
+    kp[rt.L_SHOULDER], kp[rt.R_SHOULDER] = (480, 600), (600, 600)
+    kp[rt.L_HIP], kp[rt.R_HIP] = (500, 800), (580, 800)                # torso: 200 px
+    kp[[rt.L_HEEL, rt.L_BIG_TOE, rt.L_SMALL_TOE]] = feet_at[0]
+    kp[[rt.R_HEEL, rt.R_BIG_TOE, rt.R_SMALL_TOE]] = feet_at[1]
+    return PersonPose(keypoints=kp, scores=np.full(K, 0.9, dtype=np.float32), bbox=(0, 0, 1, 1), bbox_score=1.0)
+
+
+def test_a_still_foot_is_planted_and_a_stepping_foot_is_not() -> None:
+    times = np.arange(10) / 30.0
+    # Left foot still; right foot sliding 20 px a frame = 3 torso lengths a second.
+    people = [_person(np.array([[500.0, 1100.0], [580.0 + 20 * i, 1100.0]])) for i in range(10)]
+    plant = rt.foot_plant(people, times)
+    assert np.all(plant[:, 0] == 1.0)
+    assert np.all(plant[:, 1] == 0.0)
+
+
+def test_an_unseen_foot_or_absent_person_is_not_planted() -> None:
+    times = np.arange(4) / 30.0
+    people: list[PersonPose | None] = [_person(np.array([[500.0, 1100.0], [580.0, 1100.0]])) for _ in range(4)]
+    people[2] = None
+    hidden = people[0]
+    assert hidden is not None
+    hidden.scores[rt.R_HEEL] = 0.1
+    plant = rt.foot_plant(people, times)
+    assert plant[2].tolist() == [0.0, 0.0]
+    assert plant[0, 1] == 0.0
+
+
+def test_the_feet_slope_where_they_stand_is_measured_as_the_bias() -> None:
+    kp, scores = _wide_stance_with_sloped_feet(splay_deg=0.0, slope_deg=9.0)
+    cam = np.stack([kp[:, 1], -kp[:, 2], -kp[:, 0]], axis=1).astype(np.float32)   # pelvis frame -> camera axes
+    person = PersonPose(keypoints=np.zeros((K, 2), np.float32), scores=scores.astype(np.float32),
+                        bbox=(0, 0, 1, 1), bbox_score=1.0, keypoints_3d=cam)
+    to_world = camera_to_world(np.array([0.0, -1.0, 0.0]))
+    planted = np.ones((12, 2))
+    assert np.degrees(rt.foot_bias([person] * 12, planted, to_world)) == pytest.approx(-9.0, abs=0.5)
+    assert rt.foot_bias([person] * 3, planted[:3], to_world) == 0.0            # too few to trust
+
+
+def test_a_moving_foots_pitch_is_capped() -> None:
+    """A foot pointing at the camera mid-step lifts as nearly all depth; on the clip it asked for 87 degrees."""
+    kp, scores = _wide_stance_with_sloped_feet(splay_deg=5.0, slope_deg=80.0)
+    goals = RETARGET.targets(kp, scores, G1.forward(np.zeros(29)), plant=(0.0, 0.0))
+    toe_from_heel = goals["l_toe"][0] - goals["l_heel"][0]
+    pitch = np.degrees(np.arctan2(-toe_from_heel[2], np.linalg.norm(toe_from_heel[:2])))
+    assert 29.0 < pitch < 31.0, f"the target asks for {pitch:.0f} degrees toes down"
+
+
+def _clip_frame(index: int, kp: np.ndarray, scores: np.ndarray) -> PoseFrame:
+    """A pelvis-frame human, seen by a camera it faces."""
+    cam = np.stack([kp[:, 1], -kp[:, 2], -kp[:, 0]], axis=1)
+    person = PersonPose(
+        keypoints=(cam[:, :2] * 400 + np.array([540.0, 960.0])).astype(np.float32),
+        scores=scores.astype(np.float32), bbox=(0, 0, 1, 1), bbox_score=1.0, track_id=0,
+        keypoints_3d=cam.astype(np.float32),
+    )
+    return PoseFrame(frame_index=index, timestamp_s=index / 30.0, image_size=(1080, 1920), people=(person,))
+
+
+def test_an_arm_that_reached_past_the_shoulders_range_comes_back_down() -> None:
+    """The reference clip at 5.9 s: an arm across the chest, beyond the G1's shoulder roll, then lowered.
+
+    Solved from the previous frame alone, the robot's arm stayed wound up at its
+    shoulder limits for over a second after the dancer's arm came down.
+    """
+    standing, scores = _standing()
+    scores[[rt.L_HAND_ROOT, rt.L_MIDDLE_MCP]] = 0.0
+    frames = []
+    for i in range(45):
+        kp = standing.copy()
+        if i < 15:                                       # sweep the left arm 130 degrees across, level
+            f = min(1.0, (i + 1) / 8)
+            a, e = np.radians(130.0 * f), np.radians(-90.0 * (1 - f))
+            reach = np.array([np.cos(a) * np.cos(e), -np.sin(a) * np.cos(e), np.sin(e)])
+            kp[rt.L_ELBOW] = kp[rt.L_SHOULDER] + 0.25 * reach
+            kp[rt.L_WRIST] = kp[rt.L_SHOULDER] + 0.5 * reach
+        frames.append(_clip_frame(i, kp, scores))
+    motion = RETARGET.retarget(tuple(frames))
+    poses = G1.forward(motion.q[-1])
+    upper = _direction(poses, "l_shoulder", "l_elbow")
+    assert np.degrees(np.arccos(-upper[2])) < 30.0, "the arm is still wound up after the dancer lowered it"
