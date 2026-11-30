@@ -20,32 +20,57 @@ the turn correction is part of the analysis).
 - **A turn read in mirror no longer puts a forward arm behind the back.** At
   5.5–6.0 s the dancer turns side-on and swings her left arm across her chest;
   RTMW3D placed her left shoulder 0.5 m *behind* the right — the turn mirrored,
-  flickering back for a single frame — so the 3D skeleton's arm, and the G1's,
-  went behind her back. A side-on body looks the same in one image whichever way
-  it turned, but which way the toes point across the image needs no depth. New
-  `core.lifting.unmirror_turn`, run after every lift: when the torso is side-on
-  facing one way and *both* feet clearly point the other, the shoulders swap
-  depth about their midpoint and each arm and hand moves with its shoulder; the
-  head, hips and legs are untouched. On the clip it acts on frames 166–178 and
-  nowhere else; the G1's left wrist is in front of its torso in all 13 frames of
-  the move, against 1 before.
-- **Planted feet are flat.** The G1's soles slanted wherever the dancer stood —
-  a median 24° on the clip, in 99% of planted frames. The foot's roll had no
-  target (heel and toe lie on one line), and its pitch copied the model's foot
-  keypoints, which put the toes about 9° under the heel on a flat foot. Now:
-  two sole-edge points set the roll; a foot that is still in the image
-  (`robot.retarget.foot_plant`, from 2D speed — under a low camera the nearer
-  foot always lifts lower, so height cannot tell) is held level, and may move
-  the whole leg to stay level, so a stance wider than the ankle's ±15° of roll
-  narrows a little instead of standing the robot on the edge of its foot.
-  Median planted-sole tilt is now 0.5°.
+  flickering to the right reading for single frames — so the 3D skeleton's arm,
+  and the G1's, went behind her back. A side-on body looks the same in one image
+  whichever way it turned, but which way the toes point across the image needs
+  no depth. New `core.lifting.unmirror_turns`, run over each tracked person after
+  a video's analysis (and per frame for a photograph or the webcam): where the
+  torso faces one way and both feet point the other — a twist of 70° or more,
+  past any pose; an ordinary 40° counter-twist is left alone — the shoulders
+  swap depth about their midpoint and each arm and hand moves with its
+  shoulder; the head, hips and legs are untouched. The correction is carried up
+  to 0.2 s into neighbouring frames that keep the same mirrored reading, which
+  covers the frames where the feet cannot judge. On the clip it acts on frames
+  162–181 and nowhere else; the G1's left wrist is in front of its torso
+  through the whole move, against 1 frame in 13 before.
+- **The G1's arm no longer stays wound up after reaching past its range.** With
+  the arm now correctly across the chest — further than the G1's shoulder roll
+  goes — the solver, starting each frame from the last, pinned the shoulder at
+  its limits and stayed there for over a second after her arm came down. When a
+  shoulder joint is at a limit, the frame is also solved from the arms at rest,
+  and that answer kept if clearly closer (by 15% and 1 cm; taken whenever merely
+  closer, it flipped between near-equal poses at 64% of motor speed).
+- **Feet planted on the floor are flat.** The G1's soles slanted wherever the
+  dancer stood — a median 22° on the clip, over 5° in 98% of planted frames;
+  now 0.1°, and 3%. Causes, in the order found: nothing set the foot's roll
+  (heel and toe lie on one line; two sole-edge points now do); its pitch copied
+  the model's foot keypoints, which put the toes about 9° under the heel on a
+  flat foot — that slope is now measured on the clip's planted feet and taken
+  out of every foot (`foot_bias`), and a moving foot's pitch is capped at 30°
+  (pointing at the camera mid-step, the lifted foot asked for up to 87°); the
+  foot's points hung from the human's ankle, so wherever the robot's ankle could
+  not be exactly there the foot turned to make up the distance — they now hang
+  from the robot's ankle and set only its angle; and a foot that is still in the
+  image (`foot_plant`, from 2D speed — under a low camera the nearer foot always
+  lifts lower, so height cannot tell) is held level by the whole leg, so a
+  stance wider than the ankle's ±15° of roll narrows a little instead of
+  standing the robot on the edge of its foot.
 - **The solver no longer loses a correction to a joint at its limit.** Each
-  step was solved as if there were no limits and clipped afterwards, so when the
-  cheapest joint for a correction was already at its limit the correction was
-  discarded and no other joint took it up — why a wide-stance sole stayed tilted
-  at any weight. Leg joints a limit stops are now taken out and the step solved
-  again. Not the arms: freed the same way, an arm reaching past the G1's
-  shoulder-roll limit detoured overhead and stayed there.
+  step was solved as if there were no limits and clipped afterwards, so a
+  correction given to a joint already at its limit was discarded and no other
+  joint took it up — why a wide-stance sole stayed tilted at any weight. Leg
+  joints a limit stops are now taken out and the step solved again. Not the
+  arms: freed the same way, an arm past the shoulder-roll limit detoured
+  overhead.
+- The retarget's reported miss counts only what is asked for (a planted foot's
+  heading is not): 2.7 cm median on the clip.
+
+### Known limits
+
+- A photograph has no motion to tell a planted foot by, so a single image's
+  G1 keeps the model's toes-down foot angle.
+- A foot mid-step near the floor still tilts with the dancer's foot as the model
+  reads it (capped at 30°).
 
 ## [4.1.0] — 2026-11-27
 

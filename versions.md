@@ -24,8 +24,9 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 Two bugs seen on the reference clip. RTMW3D sometimes reads a side-on turn in
 mirror, which put an arm reaching across the chest behind the back, for the 3D
 skeleton and the G1 alike; the feet, whose direction across the image needs no
-depth, now settle it. And the G1's planted soles slanted a median 24°; a planted
-foot is now held level, by the whole leg when the ankle runs out of roll.
+depth, now settle it, carried across the frames where the model flickers. And the
+G1's planted soles slanted a median 22°; a planted foot is now held level, by the
+whole leg when the ankle runs out of roll (0.1°).
 
 ### v4.1 — reference motion to train from · 4.1.0 · 2026-11-27
 
