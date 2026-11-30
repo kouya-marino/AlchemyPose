@@ -9,6 +9,79 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.1.2] — 2026-11-30
+
+The G1's arm no longer goes through its own body. Reported on the reference
+clip: at 5.3–6.1 s, as the dancer swings their left arm across their chest, the
+G1's left elbow and forearm sank up to 10 cm into its torso and its hand into
+its hip (49 frames with an arm inside the body, 37 of them by over 1 cm,
+measured with Unitree's MuJoCo model and the visual-only rubber hands made
+solid). Now none. A clip is analysed again on first open, as on every version
+change; the analysis itself is unchanged.
+
+### Fixed
+
+- **The arms are kept out of the body.** On the G1's shorter arms and 15 cm-deep
+  chest, the dancer's arm directions point *into* it: the elbow's own target lay
+  5 cm inside the torso at 5.7–5.9 s, and nothing kept it out. The torso,
+  pelvis, hips and thighs are now rounded boxes fitted to the collision meshes
+  (`BODY_SHAPES`), each forearm and hand a chain of spheres (`ARM_SPHERES`), and
+  a sphere within 1.5 cm of the body is pushed away by its arm's joints,
+  fading in before contact. A hand is pushed by its wrist alone, as for its
+  target: by the whole arm, a hand turned to the chest swung the arm round
+  behind the back. A frame takes up to 40 iterations while an arm is still in
+  (12 otherwise), and after the trajectory smoothing any frame it left in —
+  averaging two clear poses can pass through the body — is moved out by the
+  least change of the arm's joints (`Retargeter.clear_of_body`).
+- **The torso follows the dancer's turn.** The elbow and wrist targets hang from
+  the robot's current shoulder, so they turn with its waist, but the solver
+  levered the waist's effect on them from the waist joint, as if the targets
+  stood still. An arm that could not reach its target yawed the torso towards
+  it, carrying the target along: at 5.67 s the G1's chest faced +13° against
+  the dancer's −55°, and swung 37° in the next frame. The lever is now the arm's
+  anchor; every target's Jacobian is checked against finite differences of its
+  own miss. The robot's torso now tracks the dancer's to within a few degrees
+  through the turn, and the G1's left wrist is in front of its torso by 7–28 cm
+  through the move, where 4.1.1 had it 1–3 cm ahead of the torso's *centre* —
+  inside the chest, whose front is 8.4 cm ahead of it. (4.1.1's "in front"
+  count measured against the centre.)
+- **An arm joint is held to half its motor's rated speed** from frame to frame
+  (`ARM_SPEED_LIMIT`, `limit_speed`), held back and catching up; a frame
+  without the person holds the pose as held back. An arm kept out of the body
+  cannot take the short way through it, and on the clip a shoulder twist blocked
+  behind the chest unwound in a single frame, at 46–61% of motor speed,
+  depending on the keep-out settings. Smoothing averages neighbouring frames and
+  cannot make a step larger, but the final push out of the body comes after
+  both and can: 51% at one clearance setting below.
+- A random test pose for the round-trip retarget test is now drawn clear of the
+  robot's body; one seed had both elbows through the torso, which no G1 can do.
+
+### Measured on the reference clip
+
+Through the product's smoothing, against 4.1.1: forearms and hands in the body
+in 0 frames (49); MuJoCo self-contact frames 22 (67), all the upper arm meeting
+the torso at the shoulder, up to 3.1 cm into the convex hulls; median miss
+2.75 cm (2.66), 95th percentile 7.95 cm (7.83); fastest joint 43% of motor
+speed (45%); planted soles unchanged (0.1° median). The arm stayed out of the
+body, and within the speed budget, across keep-out clearances of 0.8–1.5 cm and
+weights of 20–100, except a 51% wrist-pitch peak at 1.8 cm; at 2 cm the wrist
+slips behind the torso for three frames, so the clearance is not to be raised
+on its own. The retarget takes about 25% longer.
+
+### Known limits
+
+- The upper arm near the shoulder is not kept out of the torso (above).
+- The arms are not kept apart from each other, nor the legs; none touched on
+  the clip.
+- From 5.0 s to 5.6 s the G1's left arm still holds a shoulder twist (yaw near
+  −2.5 rad, elbow straight), carried in from frames where the wrist was barely
+  seen; it now unwinds as the arm crosses, rather than after.
+- The hips still keep RTMW3D's mirrored depth order through the turn (4.1.1).
+  With the torso now following the dancer, the waist turns up to 85° against
+  the mirrored pelvis there (53° in 4.1.1, when the torso lagged); the exported
+  root yaw is still off by as much.
+- The 4.1.1 limits on feet, panning cameras and photographs are unchanged.
+
 ## [4.1.1] — 2026-11-30
 
 Two retarget bugs reported on the reference clip, both fixed. A clip analysed
@@ -690,7 +763,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...HEAD
+[4.1.2]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...v4.1.2
 [4.1.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/kouya-marino/AlchemyPose/compare/v3.0.0...v4.0.0

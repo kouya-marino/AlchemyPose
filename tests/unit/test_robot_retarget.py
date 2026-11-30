@@ -12,6 +12,7 @@ from alchemypose.robot.retarget import (
     RobotMotion,
     camera_to_world,
     estimate_up,
+    limit_speed,
     pelvis_frame,
     retime,
     speed_report,
@@ -82,10 +83,15 @@ BONES = [("l_knee", "l_ankle"), ("r_knee", "r_ankle"), ("l_elbow", "l_wrist"), (
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_a_pose_the_robot_can_make_is_recovered_from_its_own_keypoints(seed: int) -> None:
     rng = np.random.default_rng(seed)
-    # Moderate poses: well inside the limits, waist and wrists left near neutral.
-    q_true = rng.uniform(G1.lower, G1.upper) * 0.35
-    for name in ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"):
-        q_true[G1.index(name)] = 0.0
+    # Moderate poses: well inside the limits, waist and wrists left near neutral,
+    # and clear of the robot's own body — a random draw can put an elbow
+    # through the torso, which no G1 can do and the retarget keeps out of.
+    while True:
+        q_true = rng.uniform(G1.lower, G1.upper) * 0.35
+        for name in ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"):
+            q_true[G1.index(name)] = 0.0
+        if RETARGET.intrusion(q_true) == 0.0:
+            break
     kp, scores = _human_from_robot(q_true)
     # Warm-started call after call, as a clip does: a held pose settles. One
     # cold solve from zeros would measure the regularisation, not the retarget.
@@ -459,3 +465,140 @@ def test_an_arm_that_reached_past_the_shoulders_range_comes_back_down() -> None:
     poses = G1.forward(motion.q[-1])
     upper = _direction(poses, "l_shoulder", "l_elbow")
     assert np.degrees(np.arccos(-upper[2])) < 30.0, "the arm is still wound up after the dancer lowered it"
+
+
+# ------------------------------------------------------- the robot's own body
+
+
+def _arm_across(direction: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray]:
+    """A standing human with the left arm straight out along ``direction`` from the shoulder."""
+    kp, scores = _standing()
+    reach = np.asarray(direction) / np.linalg.norm(direction)
+    kp[rt.L_ELBOW] = kp[rt.L_SHOULDER] + 0.25 * reach
+    kp[rt.L_WRIST] = kp[rt.L_SHOULDER] + 0.5 * reach
+    scores[[rt.L_HAND_ROOT, rt.L_MIDDLE_MCP]] = 0.0
+    return kp, scores
+
+
+@pytest.mark.parametrize("plant", [(0.0, 0.0), (1.0, 1.0)])
+def test_each_targets_jacobian_is_how_its_miss_changes(plant: tuple[float, float]) -> None:
+    """Exact, including for goals hung from the robot itself — an arm's from its shoulder, a foot's from its ankle.
+
+    Levered from the waist joint rather than the shoulder, the arm's rows told
+    the waist that turning would close a miss that turns with it; on the
+    reference clip the torso swung 37 degrees in a frame.
+    """
+    rng = np.random.default_rng(7)
+    kp, scores = _arm_across((0.2, -1.0, -0.3))
+    q = rng.uniform(G1.lower, G1.upper) * 0.3
+    bias, eps = 0.05, 1e-6
+
+    def miss(q_at: np.ndarray) -> dict[str, np.ndarray]:
+        poses, axes, origins = G1.forward_with_axes(q_at)
+        goals = RETARGET.targets(kp, scores, poses, plant, bias)
+        return {name: row[1] for name, row in RETARGET.target_rows(goals, poses, axes, origins, plant).items()}
+
+    poses, axes, origins = G1.forward_with_axes(q)
+    rows = RETARGET.target_rows(RETARGET.targets(kp, scores, poses, plant, bias), poses, axes, origins, plant)
+    assert {"l_elbow", "l_wrist", "l_toe"} <= rows.keys()
+    for j in range(29):
+        step = np.zeros(29)
+        step[j] = eps
+        ahead, behind = miss(q + step), miss(q - step)
+        for name, (jac, _, _) in rows.items():
+            if not jac[:, j].any():
+                continue                                 # a joint this target is not allowed to move
+            moved = -(ahead[name] - behind[name]) / (2 * eps)
+            assert np.allclose(jac[:, j], moved, atol=1e-5), f"{name} / {G1.joint_names[j]}"
+
+
+def test_an_arm_reaching_through_the_chest_goes_round_it() -> None:
+    """On the G1's shorter arms and 15 cm-deep chest, a dancer's arm across the body points into it."""
+    kp, scores = _arm_across((0.0, -1.0, 0.0))
+    q = np.zeros(29)
+    for _ in range(10):
+        q, _ = RETARGET.solve(kp, scores, q)
+    assert RETARGET.intrusion(q) < rt.CLEARANCE_M, "an arm sphere is inside the body"
+    poses = G1.forward(q)
+    elbow = (np.linalg.inv(poses["torso_link"]) @ poses["left_elbow_link"][:, 3])[:3]
+    assert elbow[0] > 0.084, "the elbow is not in front of the chest"     # the torso mesh's front
+
+
+def test_an_arm_left_in_the_body_is_moved_out_by_the_arm_alone() -> None:
+    q = np.zeros(29)
+    q[G1.index("left_shoulder_pitch_joint")] = -0.5
+    q[G1.index("left_shoulder_roll_joint")] = -0.9                       # swung in, through the torso
+    q[G1.index("left_elbow_joint")] = 1.0
+    assert RETARGET.intrusion(q) > 0.05
+    cleared = RETARGET.clear_of_body(q)
+    assert RETARGET.intrusion(cleared) <= rt.CLEARANCE_M
+    arm = [j for j, name in enumerate(G1.joint_names) if name.startswith("left_") and "leg" not in name
+           and any(k in name for k in ("shoulder", "elbow", "wrist"))]
+    others = np.setdiff1d(np.arange(29), arm)
+    np.testing.assert_array_equal(cleared[others], q[others])
+
+
+def test_a_joint_that_would_jump_is_held_to_the_speed_limit() -> None:
+    times = np.arange(6) / 30.0
+    q = np.zeros((6, 3))
+    q[3:, 0] = 1.0                                  # an arm joint jumps
+    q[3:, 1] = 1.0                                  # so does a leg joint
+    valid = np.array([True, True, True, True, False, True])
+    out = limit_speed(q, valid, times, np.full(3, 3.0), np.array([True, False, False]))
+    # 0.1 rad a frame; a frame without the person holds the pose as held back, and its gap counts twice
+    np.testing.assert_allclose(out[:, 0], [0.0, 0.0, 0.0, 0.1, 0.1, 0.3])
+    np.testing.assert_array_equal(out[:, 1], q[:, 1])
+
+
+def _left_arm(**angles: float) -> np.ndarray:
+    q = np.zeros(29)
+    for joint, angle in angles.items():
+        q[G1.index(f"left_{joint}_joint")] = angle
+    return q
+
+
+def test_a_hand_in_the_body_is_turned_out_by_its_wrist_alone() -> None:
+    """As for its target. Pushed out by the whole arm, a hand turned to the chest swung the arm behind the back."""
+    q = _left_arm(shoulder_pitch=-0.6, shoulder_yaw=-1.0, wrist_pitch=-1.5, wrist_yaw=-1.5)
+    poses, axes, origins = G1.forward_with_axes(q)
+    assert RETARGET.intrusion(q) > 0.05
+    rows, _ = RETARGET._keep_out_rows(poses, axes, origins)
+    moved = {G1.joint_names[j] for j in np.flatnonzero(np.abs(rows).sum(axis=0))}
+    assert moved and all(name.startswith("left_wrist_") for name in moved), moved
+
+
+def _arm_clip(directions: list[tuple[float, float, float]]) -> tuple[PoseFrame, ...]:
+    standing, scores = _standing()
+    scores[[rt.L_HAND_ROOT, rt.L_MIDDLE_MCP]] = 0.0
+    frames = []
+    for i, direction in enumerate(directions):
+        kp = standing.copy()
+        reach = np.asarray(direction) / np.linalg.norm(direction)
+        kp[rt.L_ELBOW] = kp[rt.L_SHOULDER] + 0.25 * reach
+        kp[rt.L_WRIST] = kp[rt.L_SHOULDER] + 0.5 * reach
+        frames.append(_clip_frame(i, kp, scores))
+    return tuple(frames)
+
+
+def test_an_arm_flung_overhead_is_held_to_the_speed_budget() -> None:
+    motion = RETARGET.retarget(_arm_clip([(0.0, 0.2, -1.0)] * 10 + [(0.0, 0.2, 1.0)] * 15))
+    report = speed_report(motion, np.array([joint.velocity for joint in G1.actuated]))
+    assert report.worst_fraction <= rt.ARM_SPEED_LIMIT + 1e-6, f"{report.worst_joint} at {report.worst_fraction:.0%}"
+
+
+def test_no_arm_is_left_in_the_body_by_smoothing_between_clear_poses() -> None:
+    """Whatever each frame's solve gives: the reference clip's elbow sank 5.6 cm in between two clear frames."""
+    forward = _left_arm(shoulder_pitch=-1.4, shoulder_roll=-0.4, elbow=1.0)
+    back = _left_arm(shoulder_pitch=1.0, shoulder_roll=-0.4, elbow=1.0)
+    assert RETARGET.intrusion(forward) == RETARGET.intrusion(back) == 0.0
+    assert RETARGET.intrusion((forward + back) / 2) > 0.05
+
+    class Alternating(Retargeter):
+        calls = 0
+
+        def solve(self, *args: object, **kwargs: object) -> tuple[np.ndarray, float]:
+            self.calls += 1
+            return (forward if (self.calls // 3) % 2 else back), 0.0
+
+    motion = Alternating(G1).retarget(_arm_clip([(0.0, 0.0, -1.0)] * 24))
+    assert max(RETARGET.intrusion(q) for q in motion.q) <= rt.CLEARANCE_M

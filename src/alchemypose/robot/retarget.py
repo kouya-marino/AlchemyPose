@@ -29,6 +29,14 @@ threshold, since a target that blinks on and off between frames is a jump. A
 few joints are regularised where the targets leave them free — see
 ``JOINT_REGULARISATION`` and the shoulder-twist hold.
 
+**The robot's own body.** Directions rebuilt on the G1's shorter arms point an
+arm reaching across a dancer's chest into the robot's deeper one, so each
+forearm and hand (``ARM_SPHERES``) is pushed out of the torso, hips and thighs
+(``BODY_SHAPES``) by its own arm's joints; after the trajectory smoothing, any
+frame left touching is moved out again. An arm kept out of the body cannot take
+the short way through it, so an arm joint is held to ``ARM_SPEED_LIMIT`` of its
+motor's speed from frame to frame — before that final push, which can exceed it.
+
 **What it is not.** Kinematics only: nothing here knows mass, balance, contact
 forces or motor torque, and nothing here talks to a robot. A matched pose can
 still be one the G1 cannot hold; :func:`speed_report` flags motion too fast for
@@ -188,6 +196,55 @@ FOOT_BIAS_SAMPLES = 10
 #: Twelve bounded steps a frame still allow 3 rad of motion per frame, and the
 #: bound keeps a single iteration from leaping to a different arm configuration.
 MAX_STEP = 0.25
+
+#: The G1's body as the arms must see it: rounded boxes, each as (link, lower
+#: corner, upper corner, corner radius) in that link's frame, metres, fitted to
+#: the extents of the MJCF's collision meshes (the torso a little narrower than
+#: its 10.8 cm half-width at the shoulders, which it keeps only there). The
+#: dancer's directions, rebuilt on the robot's shorter arms and 15 cm-deep
+#: chest, put an arm reaching across the body *inside* it: on the reference
+#: clip the elbow's own target lay 5 cm inside the torso at 5.7-5.9 s, and the
+#: elbow sank 10 cm in.
+BODY_SHAPES: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], float], ...] = (
+    ("torso_link", (-0.067, -0.100, -0.009), (0.084, 0.100, 0.300), 0.03),
+    ("pelvis", (-0.058, -0.068, -0.152), (0.061, 0.068, -0.028), 0.02),
+    *(
+        shape
+        for side in ("left", "right")
+        for shape in (
+            (f"{side}_hip_roll_link", (-0.026, -0.049, -0.124), (0.080, 0.049, 0.046), 0.02),
+            (f"{side}_hip_yaw_link", (-0.127, -0.045, -0.226), (0.052, 0.045, 0.0), 0.03),
+            (f"{side}_knee_link", (-0.040, -0.036, -0.315), (0.064, 0.036, 0.040), 0.02),
+        )
+    ),
+)
+#: Each forearm and hand as spheres (link suffix, centre in that link's frame,
+#: radius), from the elbow out: the forearm reached the torso first on the
+#: reference clip, the hand the hips. The hand's centres sit 1.2 cm towards the
+#: palm, mirrored for the right hand (the sign below is the left's).
+ARM_SPHERES: tuple[tuple[str, tuple[float, float, float], float], ...] = (
+    ("elbow_link", (0.0, 0.0, 0.0), 0.03),
+    ("elbow_link", (0.07, 0.0, 0.0), 0.03),
+    ("wrist_roll_link", (0.03, 0.0, 0.0), 0.03),
+    ("wrist_yaw_link", (0.01, 0.0, 0.0), 0.03),
+    ("rubber_hand", (0.035, -0.012, 0.01), 0.035),
+    ("rubber_hand", (0.095, -0.012, 0.01), 0.035),
+)
+#: An arm sphere this close to the body (metres) is pushed away, in proportion
+#: to how far inside this distance it is, so the push fades in before contact
+#: rather than switching on at it.
+CLEARANCE_M = 0.015
+#: How much that push counts against the arm's targets: a target pulling the
+#: elbow 5 cm into the chest leaves it about 1 mm in.
+KEEP_OUT_WEIGHT = 50.0
+#: The most iterations a frame may take while an arm is still inside the body.
+KEEP_OUT_ITERATIONS = 40
+#: The fastest an arm joint is let move from frame to frame, as a fraction of
+#: its motor's limit (the export's default speed budget). An arm kept out of
+#: the body cannot take the short way through it, and where the dancer's arm
+#: does, the G1's catches up all at once: a shoulder twist held behind the
+#: chest unwound in one frame at the end of the reference clip's reach.
+ARM_SPEED_LIMIT = 0.5
 
 
 #: Standard deviation of the zero-phase Gaussian applied to the joint
@@ -381,6 +438,8 @@ class Retargeter:
         self._leg = np.array([any(k in n for k in ("hip", "knee", "ankle")) for n in robot.joint_names])
         self._arm = np.array([any(k in n for k in ("shoulder", "elbow", "wrist")) for n in robot.joint_names])
         self._shoulder = np.array(["shoulder" in n for n in robot.joint_names])
+        self._waist = np.array(["waist" in n for n in robot.joint_names])
+        self._arm_speed = ARM_SPEED_LIMIT * np.array([joint.velocity for joint in robot.actuated])
         self._movers: dict[str, tuple[int, ...]] = {}
         self._planted_movers: dict[str, tuple[int, ...]] = {}
         for name, (link, _offset) in self._points.items():
@@ -391,6 +450,24 @@ class Retargeter:
             if kind in END_SEGMENT_JOINTS:
                 joints = tuple(j for j in joints if END_SEGMENT_JOINTS[kind] in robot.joint_names[j])
             self._movers[name] = joints
+        # Keeping out of the body moves the arm's own joints only: not the
+        # waist or a leg to make way for a hand. And a hand only its wrist, as
+        # for its target: pushed out by the whole arm, a hand turned towards
+        # the chest swung the arm round behind the back (reference clip, 5.6 s).
+        self._spheres = []
+        for side, sign in (("left", 1.0), ("right", -1.0)):
+            for suffix, (x, y, z), radius in ARM_SPHERES:
+                link = f"{side}_{suffix}"
+                movers = tuple(
+                    j for j in robot.ancestors[link]
+                    if self._arm[j] and (suffix != "rubber_hand" or "wrist" in robot.joint_names[j])
+                )
+                self._spheres.append((link, np.array([x, sign * y, z]), radius, movers))
+        self._radii = np.array([radius for _link, _offset, radius, _movers in self._spheres])
+        self._shapes = [
+            (link, (np.add(lo, hi)) / 2, (np.subtract(hi, lo)) / 2 - radius, radius)
+            for link, lo, hi, radius in BODY_SHAPES
+        ]
 
     def _straight_elbow(self, side: str) -> float:
         """The elbow angle at which this arm is straightest, found on the robot's own geometry."""
@@ -501,8 +578,7 @@ class Retargeter:
             w_upper = weight(shoulder, elbow)
             if w_upper <= 0.0:
                 continue
-            link, offset = self._points[f"{s}_shoulder"]
-            current = (poses[link] @ np.append(offset, 1.0))[:3] + poses["torso_link"][:3, :3] @ rest.arm_anchor[s]
+            current = self._arm_anchor(poses, s)
             elbow_t = current + direction(shoulder, elbow) * rest.lengths[f"{s}_upper_arm"]
             out[f"{s}_elbow"] = (elbow_t, w_upper)
             w_fore = min(w_upper, weight(elbow, wrist))
@@ -514,6 +590,13 @@ class Retargeter:
             if w_hand > 0.0:
                 out[f"{s}_hand"] = (wrist_t + direction(hand_root, middle) * rest.lengths[f"{s}_hand"], w_hand)
         return out
+
+    def _arm_anchor(self, poses: dict[str, F64], s: str) -> F64:
+        """Where side ``s``'s arm targets start: beside the current shoulder (see ``_Chain``)."""
+        link, offset = self._points[f"{s}_shoulder"]
+        return np.asarray(
+            (poses[link] @ np.append(offset, 1.0))[:3] + poses["torso_link"][:3, :3] @ self.rest.arm_anchor[s]
+        )
 
     def twist_hold(self, kp: F64, scores: Scores) -> F64:
         """Extra hold-previous weight per joint: shoulder yaw, as the human arm straightens."""
@@ -547,56 +630,147 @@ class Retargeter:
         q = np.clip(q0.copy(), self.lower, self.upper)
         to_previous = self._to_previous + self.twist_hold(kp, scores)
         error = 0.0
-        for _ in range(iterations or self.iterations):
+        planned = iterations or self.iterations
+        for iteration in range(max(planned, KEEP_OUT_ITERATIONS)):
             poses, axes, origins = robot.forward_with_axes(q)
+            keep_out = self._keep_out_rows(poses, axes, origins)
+            # Past the planned iterations, only while an arm is still inside
+            # the body: pushed out against its targets, it converges slowly.
+            if iteration >= planned and (keep_out is None or keep_out[1].max() <= CLEARANCE_M):
+                break
             goals = self.targets(kp, scores, poses, plant, foot_bias)
             if not goals:
                 break
-            rows, residuals, weights = [], [], []
-            for name, (goal, confidence) in goals.items():
-                link, offset = self._points[name]
-                p = (poses[link] @ np.append(offset, 1.0))[:3]
-                jac = np.zeros((3, len(q)))
-                planted = plant[0] if name[0] == "l" else plant[1]
-                if name in self._planted_movers:
-                    # Hung from the current ankle (see ``targets``): only how
-                    # the foot turns about its ankle moves this point's error.
-                    # A moving foot turns on its ankle joints; a planted one
-                    # may turn the whole leg to stay level.
-                    link, offset = self._points[f"{name[0]}_ankle"]
-                    ankle = (poses[link] @ np.append(offset, 1.0))[:3]
-                    movers = self._planted_movers[name] if planted >= PLANTED else self._movers[name]
-                    for j in movers:
-                        jac[:, j] = np.cross(axes[j], p - ankle)
-                else:
-                    for j in self._movers[name]:
-                        jac[:, j] = np.cross(axes[j], p - origins[j])
-                rows.append(jac)
-                residuals.append(goal - p)
-                axis_weights = np.full(3, WEIGHTS[name.split("_", 1)[1]] * confidence)
-                if planted >= PLANTED and name in self._planted_movers:
-                    # The pelvis frame's z is up, so a planted foot point's
-                    # vertical miss is how far the sole is from level, and that
-                    # is all it asks for. Its horizontal miss is the foot's
-                    # heading, which the lifted toes give noisily: free to move
-                    # the whole leg, it swung the hips' yaw at 60% of motor
-                    # speed on the reference clip. (Before planting, foot points
-                    # moved only the ankles, which cannot yaw, so the heading
-                    # never steered the leg either.)
-                    axis_weights[:2] = 0.0
-                    axis_weights[2] *= 1.0 + (PLANTED_FOOT_WEIGHT - 1.0) * planted
-                weights.append(axis_weights)
+            rows, residuals, weights = zip(*self.target_rows(goals, poses, axes, origins, plant).values(), strict=True)
             jac_all = np.vstack(rows)
             res = np.concatenate(residuals)
             w = np.concatenate(weights)
             # Over what is asked for: a planted foot's heading is not.
             error = float(np.sqrt(np.mean(res[w > 0.0] ** 2)) * np.sqrt(3))
+            if keep_out is not None:
+                jac_all = np.vstack([jac_all, keep_out[0]])
+                res = np.concatenate([res, keep_out[1]])
+                w = np.concatenate([w, np.full(len(keep_out[1]), KEEP_OUT_WEIGHT)])
             jtw = jac_all.T * w
             lhs = jtw @ jac_all + np.diag(self.damping**2 + to_previous + self._to_zero)
             rhs = jtw @ res + to_previous * (q0 - q) - self._to_zero * q
             step = self._step_within_limits(lhs, rhs, q)
             q = np.clip(q + step, self.lower, self.upper)
         return q, error
+
+    def target_rows(
+        self,
+        goals: Targets,
+        poses: dict[str, F64],
+        axes: F64,
+        origins: F64,
+        plant: tuple[float, float] = (0.0, 0.0),
+    ) -> dict[str, tuple[F64, F64, F64]]:
+        """Per target: ``(Jacobian (3, joints), goal - point, weight per axis)`` at the pose ``poses`` describes.
+
+        Each Jacobian is the point's motion *relative to its goal*, which for a
+        goal hung from the robot itself (an arm from its shoulder, a foot from
+        its ankle) is not the point's motion alone.
+        """
+        out = {}
+        for name, (goal, confidence) in goals.items():
+            link, offset = self._points[name]
+            p = (poses[link] @ np.append(offset, 1.0))[:3]
+            jac = np.zeros((3, len(self.robot.actuated)))
+            planted = plant[0] if name[0] == "l" else plant[1]
+            if name in self._planted_movers:
+                # Hung from the current ankle (see ``targets``): only how
+                # the foot turns about its ankle moves this point's error.
+                # A moving foot turns on its ankle joints; a planted one
+                # may turn the whole leg to stay level.
+                link, offset = self._points[f"{name[0]}_ankle"]
+                ankle = (poses[link] @ np.append(offset, 1.0))[:3]
+                movers = self._planted_movers[name] if planted >= PLANTED else self._movers[name]
+                for j in movers:
+                    jac[:, j] = np.cross(axes[j], p - ankle)
+            else:
+                for j in self._movers[name]:
+                    jac[:, j] = np.cross(axes[j], p - origins[j])
+                if name[2:] in ("elbow", "wrist"):
+                    # These targets hang from the current shoulder, so
+                    # they turn with the waist: the waist moves the point
+                    # *relative to its target* only about that anchor.
+                    # Levered from the waist joint instead, an arm that
+                    # could not reach its target yawed the torso towards
+                    # it — and the target with it (reference clip,
+                    # 5.6-6.1 s: 37 degrees in one frame).
+                    anchor = self._arm_anchor(poses, name[0])
+                    for j in map(int, np.flatnonzero(self._waist)):
+                        jac[:, j] = np.cross(axes[j], p - anchor)
+            axis_weights = np.full(3, WEIGHTS[name.split("_", 1)[1]] * confidence)
+            if planted >= PLANTED and name in self._planted_movers:
+                # The pelvis frame's z is up, so a planted foot point's
+                # vertical miss is how far the sole is from level, and that
+                # is all it asks for. Its horizontal miss is the foot's
+                # heading, which the lifted toes give noisily: free to move
+                # the whole leg, it swung the hips' yaw at 60% of motor
+                # speed on the reference clip. (Before planting, foot points
+                # moved only the ankles, which cannot yaw, so the heading
+                # never steered the leg either.)
+                axis_weights[:2] = 0.0
+                axis_weights[2] *= 1.0 + (PLANTED_FOOT_WEIGHT - 1.0) * planted
+            out[name] = (jac, goal - p, axis_weights)
+        return out
+
+    def _intrusions(self, poses: dict[str, F64]) -> list[tuple[int, F64, float]]:
+        """Each arm sphere within ``CLEARANCE_M`` of the body: (sphere, outward normal, how far inside it)."""
+        centres = np.array([(poses[link] @ np.append(offset, 1.0))[:3] for link, offset, _r, _m in self._spheres])
+        found = []
+        for body, centre, half, rounding in self._shapes:
+            rotation = poses[body][:3, :3]
+            local = (centres - poses[body][:3, 3]) @ rotation - centre      # each sphere in the shape's frame
+            excess = np.abs(local) - half
+            outside = np.maximum(excess, 0.0)
+            spread = np.linalg.norm(outside, axis=1)
+            distance = spread + np.minimum(excess.max(axis=1), 0.0) - rounding - self._radii
+            for k in map(int, np.flatnonzero(distance < CLEARANCE_M)):
+                if spread[k] > 1e-9:
+                    normal = np.sign(local[k]) * outside[k] / spread[k]
+                else:                                 # centre inside the core: out through the nearest face
+                    axis = int(np.argmax(excess[k]))
+                    normal = np.zeros(3)
+                    normal[axis] = 1.0 if local[k, axis] >= 0.0 else -1.0
+                found.append((k, rotation @ normal, CLEARANCE_M - float(distance[k])))
+        return found
+
+    def _keep_out_rows(self, poses: dict[str, F64], axes: F64, origins: F64) -> tuple[F64, F64] | None:
+        """One row per arm sphere too close to the body: push it out along the normal, by the arm's joints."""
+        found = self._intrusions(poses)
+        if not found:
+            return None
+        rows = np.zeros((len(found), len(self.robot.actuated)))
+        residuals = np.zeros(len(found))
+        for r, (k, normal, depth) in enumerate(found):
+            link, offset, _radius, movers = self._spheres[k]
+            p = (poses[link] @ np.append(offset, 1.0))[:3]
+            for j in movers:
+                rows[r, j] = normal @ np.cross(axes[j], p - origins[j])
+            residuals[r] = depth
+        return rows, residuals
+
+    def clear_of_body(self, q: F64) -> F64:
+        """``q`` with any arm touching the body moved out of it by the least change of the arm's joints."""
+        q = q.copy()
+        for _ in range(KEEP_OUT_ITERATIONS):
+            poses, axes, origins = self.robot.forward_with_axes(q)
+            keep_out = self._keep_out_rows(poses, axes, origins)
+            if keep_out is None or keep_out[1].max() <= CLEARANCE_M:
+                break
+            rows, depths = keep_out
+            lhs = rows.T @ rows + np.eye(len(q)) * self.damping**2
+            step = np.clip(np.linalg.solve(lhs, rows.T @ depths), -MAX_STEP, MAX_STEP)
+            q = np.clip(q + step, self.lower, self.upper)
+        return q
+
+    def intrusion(self, q: F64) -> float:
+        """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body at ``q``, metres (0 if clear)."""
+        found = self._intrusions(self.robot.forward(q))
+        return max((depth for _k, _n, depth in found), default=0.0)
 
     def _step_within_limits(self, lhs: F64, rhs: F64, q: F64) -> F64:
         """The least-squares step, re-solved without the leg joints a limit stops.
@@ -690,7 +864,8 @@ class Retargeter:
                     seed = warm.copy()
                     seed[self._arm] = 0.0
                     fresh, error = self.solve(local, person.scores, seed, iterations=40, plant=plant_t, foot_bias=bias)
-                    if error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M):
+                    closer = error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M)
+                    if closer and self.intrusion(fresh) <= self.intrusion(warm) + 1e-3:
                         q, errors[t] = fresh, error
                 valid[t] = True
                 first = False
@@ -699,6 +874,7 @@ class Retargeter:
             heights[t] = self.sole_height(q, rotation)
             if on_progress is not None:
                 on_progress(t + 1, count)
+        q_all = limit_speed(q_all, valid, times, self._arm_speed, self._arm)
         motion = RobotMotion(
             joint_names=self.robot.joint_names,
             times=times,
@@ -712,10 +888,38 @@ class Retargeter:
         )
         if self.trajectory_sigma > 0.0:
             motion = smooth_motion(motion, self.lower, self.upper, self.trajectory_sigma)
-            motion.root_height = np.array(
-                [self.sole_height(q_t, r_t) for q_t, r_t in zip(motion.q, motion.root_rotation, strict=True)]
-            )
+        # Averaging two clear poses, or holding back a fast arm, can put it
+        # through the body: on the reference clip, an elbow 5.6 cm into the
+        # torso at 6.07 s between frames that each kept it out.
+        for t in map(int, np.flatnonzero(motion.valid)):
+            motion.q[t] = self.clear_of_body(motion.q[t])
+        motion.root_height = np.array(
+            [self.sole_height(q_t, r_t) for q_t, r_t in zip(motion.q, motion.root_rotation, strict=True)]
+        )
         return motion
+
+
+def limit_speed(q: F64, valid: NDArray[np.bool_], times: F64, speed: F64, joints: NDArray[np.bool_]) -> F64:
+    """``q`` with each of ``joints`` kept within ``speed`` (radians per second) of its previous valid frame.
+
+    Forward in time: a joint that would jump is held back and catches up at
+    that speed, and a frame without the person holds the last pose as it was
+    held back, not as solved. The trajectory smoothing after it averages
+    neighbouring frames, which cannot make a step larger; the push out of the
+    body after that can (see ``Retargeter.retarget``).
+    """
+    out = q.copy()
+    previous: int | None = None
+    for t in range(len(q)):
+        if previous is not None:
+            if valid[t]:
+                step = speed * max(float(times[t] - times[previous]), 0.0)
+                out[t] = np.where(joints, np.clip(out[t], out[previous] - step, out[previous] + step), out[t])
+            else:
+                out[t] = np.where(joints, out[previous], out[t])
+        if valid[t]:
+            previous = t
+    return out
 
 
 # ------------------------------------------------------------- planted feet
