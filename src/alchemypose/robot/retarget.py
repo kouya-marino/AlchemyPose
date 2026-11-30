@@ -35,7 +35,7 @@ forearm and hand (``ARM_SPHERES``) is pushed out of the torso, hips and thighs
 (``BODY_SHAPES``) by its own arm's joints; after the trajectory smoothing, any
 frame left touching is moved out again. An arm kept out of the body cannot take
 the short way through it, so an arm joint is held to ``ARM_SPEED_LIMIT`` of its
-motor's speed from frame to frame.
+motor's speed from frame to frame — before that final push, which can exceed it.
 
 **What it is not.** Kinematics only: nothing here knows mass, balance, contact
 forces or motor torque, and nothing here talks to a robot. A matched pose can
@@ -903,17 +903,22 @@ def limit_speed(q: F64, valid: NDArray[np.bool_], times: F64, speed: F64, joints
     """``q`` with each of ``joints`` kept within ``speed`` (radians per second) of its previous valid frame.
 
     Forward in time: a joint that would jump is held back and catches up at
-    that speed. The trajectory smoothing after it averages neighbouring
-    frames, which cannot make any step larger, so the bound holds through it.
+    that speed, and a frame without the person holds the last pose as it was
+    held back, not as solved. The trajectory smoothing after it averages
+    neighbouring frames, which cannot make a step larger; the push out of the
+    body after that can (see ``Retargeter.retarget``).
     """
     out = q.copy()
     previous: int | None = None
-    for t in np.flatnonzero(valid):
+    for t in range(len(q)):
         if previous is not None:
-            step = speed * max(float(times[t] - times[previous]), 0.0)
-            held = np.clip(out[t], out[previous] - step, out[previous] + step)
-            out[t] = np.where(joints, held, out[t])
-        previous = int(t)
+            if valid[t]:
+                step = speed * max(float(times[t] - times[previous]), 0.0)
+                out[t] = np.where(joints, np.clip(out[t], out[previous] - step, out[previous] + step), out[t])
+            else:
+                out[t] = np.where(joints, out[previous], out[t])
+        if valid[t]:
+            previous = t
     return out
 
 

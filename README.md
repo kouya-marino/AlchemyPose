@@ -261,8 +261,8 @@ the robot stands a little narrower rather than on the edge of its foot. (A singl
 photograph has no motion to tell a planted foot by, so there the foot keeps the
 model's angle.) The robot's own body is in the way of some of a dancer's moves — its
 chest is 15 cm deep and its arms short — so its forearms and hands are kept out of its
-torso, hips and thighs, a hand by turning its wrist, and an arm joint never moves
-faster than half its motor's rated speed. The torso's facing goes into the pelvis; the
+torso, hips and thighs, a hand by turning its wrist, and an arm joint is held to half
+its motor's rated speed before a last push out of the body, which can exceed it. The torso's facing goes into the pelvis; the
 joint angles are relative to it.
 
 **How well, on the reference dance clip** (300 frames, Linux): the robot's points land

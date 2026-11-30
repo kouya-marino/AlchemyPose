@@ -545,7 +545,8 @@ def test_a_joint_that_would_jump_is_held_to_the_speed_limit() -> None:
     q[3:, 1] = 1.0                                  # so does a leg joint
     valid = np.array([True, True, True, True, False, True])
     out = limit_speed(q, valid, times, np.full(3, 3.0), np.array([True, False, False]))
-    np.testing.assert_allclose(out[:, 0], [0.0, 0.0, 0.0, 0.1, 1.0, 0.3])   # 0.1 rad a frame; the gap counts twice
+    # 0.1 rad a frame; a frame without the person holds the pose as held back, and its gap counts twice
+    np.testing.assert_allclose(out[:, 0], [0.0, 0.0, 0.0, 0.1, 0.1, 0.3])
     np.testing.assert_array_equal(out[:, 1], q[:, 1])
 
 

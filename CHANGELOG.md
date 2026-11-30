@@ -45,13 +45,14 @@ change; the analysis itself is unchanged.
   through the move, where 4.1.1 had it 1–3 cm ahead of the torso's *centre* —
   inside the chest, whose front is 8.4 cm ahead of it. (4.1.1's "in front"
   count measured against the centre.)
-- **An arm joint moves at most half its motor's rated speed** from frame to
-  frame (`ARM_SPEED_LIMIT`, `limit_speed`), held back and catching up. An arm
-  kept out of the body cannot take the short way through it, and on the clip a
-  shoulder twist blocked behind the chest unwound in a single frame, at 46–61%
-  of motor speed, depending on the keep-out settings. Smoothing averages
-  neighbouring frames and cannot make a step larger, so the bound holds through
-  it.
+- **An arm joint is held to half its motor's rated speed** from frame to frame
+  (`ARM_SPEED_LIMIT`, `limit_speed`), held back and catching up; a frame
+  without the person holds the pose as held back. An arm kept out of the body
+  cannot take the short way through it, and on the clip a shoulder twist blocked
+  behind the chest unwound in a single frame, at 46–61% of motor speed,
+  depending on the keep-out settings. Smoothing averages neighbouring frames and
+  cannot make a step larger, but the final push out of the body comes after
+  both and can: 51% at one clearance setting below.
 - A random test pose for the round-trip retarget test is now drawn clear of the
   robot's body; one seed had both elbows through the torso, which no G1 can do.
 
