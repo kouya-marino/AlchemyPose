@@ -29,7 +29,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from alchemypose.core.lifting import lift
+from alchemypose.core.lifting import lift, unmirror_turns
 from alchemypose.core.schema import Camera, PersonPose, PoseFrame, PoseResult, Space
 from alchemypose.core.topology import COCO_WHOLEBODY_133
 from alchemypose.errors import WeightsError
@@ -179,7 +179,9 @@ class RTMWEngine:
 
     def infer(self, image: NDArray[np.uint8], source: str) -> PoseResult:
         height, width = image.shape[:2]
-        frame = self.infer_frame(image)
+        # One frame on its own: a mirrored turn is corrected from its feet alone
+        # (a clip bridges across frames; see ``inference.video``).
+        frame = unmirror_turns((self.infer_frame(image),))[0]
         return PoseResult(
             topology=COCO_WHOLEBODY_133,
             frames=(frame,),

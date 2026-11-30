@@ -9,6 +9,44 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.1.1] — 2026-11-30
+
+Two retarget bugs reported on the reference clip, both fixed. A clip analysed
+by 4.1.0 is analysed again on first open (the cache is keyed on the version, and
+the turn correction is part of the analysis).
+
+### Fixed
+
+- **A turn read in mirror no longer puts a forward arm behind the back.** At
+  5.5–6.0 s the dancer turns side-on and swings her left arm across her chest;
+  RTMW3D placed her left shoulder 0.5 m *behind* the right — the turn mirrored,
+  flickering back for a single frame — so the 3D skeleton's arm, and the G1's,
+  went behind her back. A side-on body looks the same in one image whichever way
+  it turned, but which way the toes point across the image needs no depth. New
+  `core.lifting.unmirror_turn`, run after every lift: when the torso is side-on
+  facing one way and *both* feet clearly point the other, the shoulders swap
+  depth about their midpoint and each arm and hand moves with its shoulder; the
+  head, hips and legs are untouched. On the clip it acts on frames 166–178 and
+  nowhere else; the G1's left wrist is in front of its torso in all 13 frames of
+  the move, against 1 before.
+- **Planted feet are flat.** The G1's soles slanted wherever the dancer stood —
+  a median 24° on the clip, in 99% of planted frames. The foot's roll had no
+  target (heel and toe lie on one line), and its pitch copied the model's foot
+  keypoints, which put the toes about 9° under the heel on a flat foot. Now:
+  two sole-edge points set the roll; a foot that is still in the image
+  (`robot.retarget.foot_plant`, from 2D speed — under a low camera the nearer
+  foot always lifts lower, so height cannot tell) is held level, and may move
+  the whole leg to stay level, so a stance wider than the ankle's ±15° of roll
+  narrows a little instead of standing the robot on the edge of its foot.
+  Median planted-sole tilt is now 0.5°.
+- **The solver no longer loses a correction to a joint at its limit.** Each
+  step was solved as if there were no limits and clipped afterwards, so when the
+  cheapest joint for a correction was already at its limit the correction was
+  discarded and no other joint took it up — why a wide-stance sole stayed tilted
+  at any weight. Leg joints a limit stops are now taken out and the step solved
+  again. Not the arms: freed the same way, an arm reaching past the G1's
+  shoulder-roll limit detoured overhead and stayed there.
+
 ## [4.1.0] — 2026-11-27
 
 v4.1 — reference motion to train a G1 policy from, and a corrected retarget.
@@ -609,7 +647,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/kouya-marino/AlchemyPose/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/kouya-marino/AlchemyPose/compare/v2.0.0...v3.0.0
