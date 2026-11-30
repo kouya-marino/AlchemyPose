@@ -24,15 +24,17 @@ the turn correction is part of the analysis).
   and the G1's, went behind her back. A side-on body looks the same in one image
   whichever way it turned, but which way the toes point across the image needs
   no depth. New `core.lifting.unmirror_turns`, run over each tracked person after
-  a video's analysis (and per frame for a photograph or the webcam): where the
+  a video's analysis (and per person, per frame, for a photograph or the
+  webcam): where the
   torso faces one way and both feet point the other — a twist of 70° or more,
   past any pose; an ordinary 40° counter-twist is left alone — the shoulders
   swap depth about their midpoint and each arm and hand moves with its
   shoulder; the head, hips and legs are untouched. The correction is carried up
   to 0.2 s into neighbouring frames that keep the same mirrored reading, which
   covers the frames where the feet cannot judge. On the clip it acts on frames
-  162–181 and nowhere else; the G1's left wrist is in front of its torso
-  through the whole move, against 1 frame in 13 before.
+  162–181 and nowhere else. Through the move the skeleton's left wrist is in
+  front of the chest in 16 frames of 16 (4 in 4.1.0), and the G1's in front of
+  its torso in 16 (1 in 4.1.0) — see the known limits for how far.
 - **The G1's arm no longer stays wound up after reaching past its range.** With
   the arm now correctly across the chest — further than the G1's shoulder roll
   goes — the solver, starting each frame from the last, pinned the shoulder at
@@ -67,10 +69,26 @@ the turn correction is part of the analysis).
 
 ### Known limits
 
-- A photograph has no motion to tell a planted foot by, so a single image's
-  G1 keeps the model's toes-down foot angle.
+Measured on the reference clip, through the same keypoint smoothing as the
+window and `alchemypose retarget`:
+
+- From 5.1 s to 5.9 s the G1's left arm holds a twist (shoulder yaw near
+  −2.4 rad, elbow straight) carried in from frames where the wrist was barely
+  seen; 4.1.0 had it too. Its wrist is now in front of its torso through the
+  move (16 frames of 16, against 1), but only 1–3 cm, where the dancer's
+  reaches 10–28 cm. Re-solving on a twisted shoulder shortened it but added a
+  56% speed spike, so it waits for a twist-aware arm solve.
+- The hips keep RTMW3D's depth order through a mirrored turn, so the pelvis
+  faces the old way for about half a second and the waist twists ~50° to make
+  up the chest; the exported root yaw is off by as much there.
+- A planted sole is level, but not always down: 24% of planted samples hover
+  more than 2 cm (33% in 4.1.0), where the two legs lift to different lengths.
+- A foot is planted by its speed in the image, so a panning camera unplants it.
+- A photograph has no motion to tell a planted foot by, and too few feet to
+  measure the bias, so a single image's G1 keeps the model's foot angle.
 - A foot mid-step near the floor still tilts with the dancer's foot as the model
-  reads it (capped at 30°).
+  reads it (capped at 30°), and the export's smoothed root height lets such a
+  toe dip up to 1 cm under the floor (MuJoCo check: −1.0 cm, at 0.8 s).
 
 ## [4.1.0] — 2026-11-27
 
