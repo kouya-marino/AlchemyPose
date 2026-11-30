@@ -7,8 +7,9 @@ hip plus the human thigh's direction times the robot's thigh length, its ankle
 target that knee target plus the human shin's direction times the robot's shin,
 and so on out to the elbows, wrists and hands. Rigid end segments are matched
 as frames, not as loose directions: the torso by its up and across axes, each
-foot by its heel-to-toe line, so the robot is never asked for two foot points
-its rigid foot cannot reach at once.
+foot by its heel-to-toe line and the edges of its sole, hung from the robot's
+own ankle so they ask for the foot's angle alone. A foot still in the image is
+planted and held level (``foot_plant``).
 
 **Frames.** The human 3D is root-relative OpenCV camera space. It is turned into
 a world frame — x forward, y left, z up, the robot's convention — by a proper
@@ -164,8 +165,24 @@ PLANT_MOVING = 1.0
 #: the size of an ordinary knee miss. From 16 up, the reference clip's planted
 #: soles stop changing (median tilt 0.5 degrees, against 24 in 4.1.0).
 PLANTED_FOOT_WEIGHT = 64.0
-#: From this much planted on, a foot's points set only the sole's angle.
+#: From this much planted on, a foot may move the whole leg to stay level.
 PLANTED = 0.5
+#: The steepest a moving foot is pitched, toes up or down, after the clip's
+#: foot bias is taken out. The lifted heel-to-toe line of a foot pointing at
+#: the camera is nearly all depth, and on the reference clip it asked for 50 to
+#: 87 degrees, toes down, on feet a step from the floor.
+FOOT_PITCH_MAX = np.radians(30.0)
+#: A shoulder joint this close to a limit (radians) prompts a second solve
+#: from the arms at rest (see ``Retargeter.retarget``).
+PINNED = 0.02
+#: The fresh solve replaces the warm one only when clearly closer — by both a
+#: fraction and a distance. Taken whenever merely closer, it flipped an arm
+#: between near-equal poses frame to frame where the wrist was barely seen,
+#: swinging shoulder yaw at 64% of motor speed.
+RESTART_KEEP = 0.85
+RESTART_GAIN_M = 0.01
+#: Planted feet needed before their median slope is trusted as the bias.
+FOOT_BIAS_SAMPLES = 10
 
 #: The largest change any joint may make in one solver iteration, radians.
 #: Twelve bounded steps a frame still allow 3 rad of motion per frame, and the
@@ -362,6 +379,8 @@ class Retargeter:
                     self._to_zero[j] = zero
         self._twist = {s: robot.index(f"{side}_shoulder_yaw_joint") for s, side in (("l", "left"), ("r", "right"))}
         self._leg = np.array([any(k in n for k in ("hip", "knee", "ankle")) for n in robot.joint_names])
+        self._arm = np.array([any(k in n for k in ("shoulder", "elbow", "wrist")) for n in robot.joint_names])
+        self._shoulder = np.array(["shoulder" in n for n in robot.joint_names])
         self._movers: dict[str, tuple[int, ...]] = {}
         self._planted_movers: dict[str, tuple[int, ...]] = {}
         for name, (link, _offset) in self._points.items():
@@ -396,13 +415,20 @@ class Retargeter:
     # ------------------------------------------------------------- targets
 
     def targets(
-        self, kp: F64, scores: Scores, poses: dict[str, F64], plant: tuple[float, float] = (0.0, 0.0)
+        self,
+        kp: F64,
+        scores: Scores,
+        poses: dict[str, F64],
+        plant: tuple[float, float] = (0.0, 0.0),
+        foot_bias: float = 0.0,
     ) -> Targets:
         """Where each robot point should be (pelvis frame), and how much it counts.
 
         ``kp`` is the human, already in the pelvis frame. Arm targets start at
         the robot's *current* shoulders, so they follow the torso as it turns.
-        ``plant`` is how planted each foot is (left, right), from 0 to 1.
+        ``plant`` is how planted each foot is (left, right), from 0 to 1;
+        ``foot_bias`` the lifted feet's slope where they stand flat (radians,
+        negative toes down), taken out of every foot (see ``foot_bias``).
         """
         rest, out = self.rest, {}
 
@@ -430,29 +456,32 @@ class Retargeter:
             if w_foot <= 0.0:
                 continue
             # One rigid foot frame from the heel-to-toe line, kept level across
-            # (the human toe pair is too close together to set a roll). A
-            # planted foot is flat: the lifted toes sit about 9 degrees under
-            # the heel whichever way the foot points, which is the model's
-            # keypoints, not the dancer, and copying it slanted every planted
-            # sole on the reference clip.
-            forward = (kp[toes[0]] + kp[toes[1]]) / 2 - kp[heel]
-            forward[2] *= 1.0 - planted
-            forward = _unit(forward)
-            across = np.cross(np.array([0.0, 0.0, 1.0]), forward)
-            if np.linalg.norm(across) < 1e-6:
+            # (the human toe pair is too close together to set a roll). Its
+            # pitch is the dancer's less the clip's foot bias — the lifted toes
+            # sit about 9 degrees under the heel on a flat foot, which is the
+            # model, not the dancer — capped for a moving foot, and none at all
+            # for a planted one: copied, it slanted every planted sole on the
+            # reference clip.
+            heel_to_toe = (kp[toes[0]] + kp[toes[1]]) / 2 - kp[heel]
+            level = np.array([heel_to_toe[0], heel_to_toe[1], 0.0])
+            if np.linalg.norm(level) < 1e-6:
                 continue
+            slope = float(np.arctan2(heel_to_toe[2], np.linalg.norm(level))) - foot_bias
+            slope = float(np.clip(slope, -FOOT_PITCH_MAX, FOOT_PITCH_MAX)) * (1.0 - planted)
+            forward = _unit(level) * np.cos(slope) + np.array([0.0, 0.0, np.sin(slope)])
+            across = _unit(np.cross(np.array([0.0, 0.0, 1.0]), forward))
             across = _unit(across)
             foot = np.stack([forward, across, np.cross(forward, across)], axis=1)
-            # A planted foot's points hang from the robot's *current* ankle, so
-            # they ask for the sole's angle and nothing else; the ankle target
-            # above still places the leg. Hung from the human's ankle, they also
-            # asked for its position, and a straight G1 leg splayed wider than
-            # its ankle rolls (15 degrees) cannot be both there and flat — the
-            # sole tilted by the difference, whatever the weight.
-            base = ankle_t
-            if planted >= PLANTED:
-                link, offset = self._points[f"{s}_ankle"]
-                base = (poses[link] @ np.append(offset, 1.0))[:3]
+            # The foot's points hang from the robot's *current* ankle, so they
+            # ask for the foot's angle and nothing else; the ankle target above
+            # places the leg. Hung from the human's ankle, they also asked for
+            # its position, and wherever the robot's ankle could not be exactly
+            # there the foot turned to make up the distance: moving feet near
+            # the floor pointed their toes down twice as far as the dancer's,
+            # and a straight leg splayed wider than the ankle rolls (15 degrees)
+            # could not be both there and flat.
+            link, offset = self._points[f"{s}_ankle"]
+            base = (poses[link] @ np.append(offset, 1.0))[:3]
             for part in FOOT_PARTS:
                 out[f"{s}_{part}"] = (base + foot @ rest.foot[f"{s}_{part}"], w_foot)
 
@@ -507,10 +536,12 @@ class Retargeter:
         q0: F64,
         iterations: int | None = None,
         plant: tuple[float, float] = (0.0, 0.0),
+        foot_bias: float = 0.0,
     ) -> tuple[F64, float]:
         """Joint angles for one frame (``kp`` in the pelvis frame), from ``q0``. Returns ``(q, rms error)``.
 
-        ``plant`` is how planted each foot is (left, right); see ``foot_plant``.
+        ``plant`` is how planted each foot is (left, right), see ``foot_plant``;
+        ``foot_bias`` the clip's foot slope bias, see ``foot_bias``.
         """
         robot = self.robot
         q = np.clip(q0.copy(), self.lower, self.upper)
@@ -518,7 +549,7 @@ class Retargeter:
         error = 0.0
         for _ in range(iterations or self.iterations):
             poses, axes, origins = robot.forward_with_axes(q)
-            goals = self.targets(kp, scores, poses, plant)
+            goals = self.targets(kp, scores, poses, plant, foot_bias)
             if not goals:
                 break
             rows, residuals, weights = [], [], []
@@ -527,12 +558,15 @@ class Retargeter:
                 p = (poses[link] @ np.append(offset, 1.0))[:3]
                 jac = np.zeros((3, len(q)))
                 planted = plant[0] if name[0] == "l" else plant[1]
-                if planted >= PLANTED and name in self._planted_movers:
+                if name in self._planted_movers:
                     # Hung from the current ankle (see ``targets``): only how
                     # the foot turns about its ankle moves this point's error.
+                    # A moving foot turns on its ankle joints; a planted one
+                    # may turn the whole leg to stay level.
                     link, offset = self._points[f"{name[0]}_ankle"]
                     ankle = (poses[link] @ np.append(offset, 1.0))[:3]
-                    for j in self._planted_movers[name]:
+                    movers = self._planted_movers[name] if planted >= PLANTED else self._movers[name]
+                    for j in movers:
                         jac[:, j] = np.cross(axes[j], p - ankle)
                 else:
                     for j in self._movers[name]:
@@ -555,7 +589,8 @@ class Retargeter:
             jac_all = np.vstack(rows)
             res = np.concatenate(residuals)
             w = np.concatenate(weights)
-            error = float(np.sqrt(np.mean(res**2)) * np.sqrt(3))
+            # Over what is asked for: a planted foot's heading is not.
+            error = float(np.sqrt(np.mean(res[w > 0.0] ** 2)) * np.sqrt(3))
             jtw = jac_all.T * w
             lhs = jtw @ jac_all + np.diag(self.damping**2 + to_previous + self._to_zero)
             rhs = jtw @ res + to_previous * (q0 - q) - self._to_zero * q
@@ -620,6 +655,7 @@ class Retargeter:
         )
 
         plants = foot_plant(people, times)
+        bias = foot_bias(people, plants, to_world)
         count, joints = len(frames), len(self.robot.actuated)
         q_all = np.zeros((count, joints))
         rotations = np.tile(np.eye(3), (count, 1, 1))
@@ -641,9 +677,21 @@ class Retargeter:
                 rotation = pelvis_frame(world, unwrapped)
                 hip_mid = (world[L_HIP] + world[R_HIP]) / 2
                 local = (world - hip_mid) @ rotation          # into the pelvis frame
-                q, errors[t] = self.solve(
-                    local, person.scores, q, iterations=40 if first else None, plant=(plants[t, 0], plants[t, 1])
+                plant_t = (plants[t, 0], plants[t, 1])
+                warm, errors[t] = self.solve(
+                    local, person.scores, q, iterations=40 if first else None, plant=plant_t, foot_bias=bias
                 )
+                q = warm
+                if np.any(self._shoulder & ((warm <= self.lower + PINNED) | (warm >= self.upper - PINNED))):
+                    # A shoulder pinned at a limit may be wound up: started
+                    # from the last frame, an arm that reached past the G1's
+                    # range stays at its limits after the dancer's arm moves
+                    # on. Solve again from the arms at rest; keep the better.
+                    seed = warm.copy()
+                    seed[self._arm] = 0.0
+                    fresh, error = self.solve(local, person.scores, seed, iterations=40, plant=plant_t, foot_bias=bias)
+                    if error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M):
+                        q, errors[t] = fresh, error
                 valid[t] = True
                 first = False
             q_all[t] = q
@@ -699,6 +747,29 @@ def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
         planted = np.clip((PLANT_MOVING - speed) / (PLANT_MOVING - PLANT_STILL), 0.0, 1.0)
         plant[:, side] = np.where(seen & np.isfinite(planted), planted, 0.0)
     return plant
+
+
+def foot_bias(people: list[PersonPose | None], plant: F64, to_world: F64) -> float:
+    """The lifted feet's median slope where they are planted, radians (negative: toes down).
+
+    A planted foot is flat, so whatever slope its keypoints show is the
+    model's, not the dancer's — about 9 degrees toes down on the reference
+    clip, whichever way the foot points. It is taken out of every foot, moving
+    ones included. 0 when too few planted feet are seen to measure it.
+    """
+    slopes = []
+    for t, person in enumerate(people):
+        if person is None or person.keypoints_3d is None:
+            continue
+        world = person.keypoints_3d.astype(np.float64) @ to_world.T
+        for side, (heel, big, small) in enumerate(((L_HEEL, L_BIG_TOE, L_SMALL_TOE), (R_HEEL, R_BIG_TOE, R_SMALL_TOE))):
+            if plant[t, side] < 1.0:
+                continue
+            v = (world[big] + world[small]) / 2 - world[heel]
+            slopes.append(float(np.arctan2(v[2], np.linalg.norm(v[:2]))))
+    if len(slopes) < FOOT_BIAS_SAMPLES:
+        return 0.0
+    return float(np.clip(np.median(slopes), -FOOT_PITCH_MAX, FOOT_PITCH_MAX))
 
 
 # ---------------------------------------------------------- trajectory smoothing

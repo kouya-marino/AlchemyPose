@@ -330,7 +330,7 @@ def test_a_neutral_human_gives_the_robots_neutral_pose() -> None:
 
 # ------------------------------------------------------------- planted feet
 
-from alchemypose.core.schema import PersonPose  # noqa: E402
+from alchemypose.core.schema import PersonPose, PoseFrame  # noqa: E402
 
 
 def _wide_stance_with_sloped_feet(splay_deg: float = 22.0, slope_deg: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
@@ -404,3 +404,58 @@ def test_an_unseen_foot_or_absent_person_is_not_planted() -> None:
     plant = rt.foot_plant(people, times)
     assert plant[2].tolist() == [0.0, 0.0]
     assert plant[0, 1] == 0.0
+
+
+def test_the_feet_slope_where_they_stand_is_measured_as_the_bias() -> None:
+    kp, scores = _wide_stance_with_sloped_feet(splay_deg=0.0, slope_deg=9.0)
+    cam = np.stack([kp[:, 1], -kp[:, 2], -kp[:, 0]], axis=1).astype(np.float32)   # pelvis frame -> camera axes
+    person = PersonPose(keypoints=np.zeros((K, 2), np.float32), scores=scores.astype(np.float32),
+                        bbox=(0, 0, 1, 1), bbox_score=1.0, keypoints_3d=cam)
+    to_world = camera_to_world(np.array([0.0, -1.0, 0.0]))
+    planted = np.ones((12, 2))
+    assert np.degrees(rt.foot_bias([person] * 12, planted, to_world)) == pytest.approx(-9.0, abs=0.5)
+    assert rt.foot_bias([person] * 3, planted[:3], to_world) == 0.0            # too few to trust
+
+
+def test_a_moving_foots_pitch_is_capped() -> None:
+    """A foot pointing at the camera mid-step lifts as nearly all depth; on the clip it asked for 87 degrees."""
+    kp, scores = _wide_stance_with_sloped_feet(splay_deg=5.0, slope_deg=80.0)
+    goals = RETARGET.targets(kp, scores, G1.forward(np.zeros(29)), plant=(0.0, 0.0))
+    toe_from_heel = goals["l_toe"][0] - goals["l_heel"][0]
+    pitch = np.degrees(np.arctan2(-toe_from_heel[2], np.linalg.norm(toe_from_heel[:2])))
+    assert 29.0 < pitch < 31.0, f"the target asks for {pitch:.0f} degrees toes down"
+
+
+def _clip_frame(index: int, kp: np.ndarray, scores: np.ndarray) -> PoseFrame:
+    """A pelvis-frame human, seen by a camera it faces."""
+    cam = np.stack([kp[:, 1], -kp[:, 2], -kp[:, 0]], axis=1)
+    person = PersonPose(
+        keypoints=(cam[:, :2] * 400 + np.array([540.0, 960.0])).astype(np.float32),
+        scores=scores.astype(np.float32), bbox=(0, 0, 1, 1), bbox_score=1.0, track_id=0,
+        keypoints_3d=cam.astype(np.float32),
+    )
+    return PoseFrame(frame_index=index, timestamp_s=index / 30.0, image_size=(1080, 1920), people=(person,))
+
+
+def test_an_arm_that_reached_past_the_shoulders_range_comes_back_down() -> None:
+    """The reference clip at 5.9 s: an arm across the chest, beyond the G1's shoulder roll, then lowered.
+
+    Solved from the previous frame alone, the robot's arm stayed wound up at its
+    shoulder limits for over a second after the dancer's arm came down.
+    """
+    standing, scores = _standing()
+    scores[[rt.L_HAND_ROOT, rt.L_MIDDLE_MCP]] = 0.0
+    frames = []
+    for i in range(45):
+        kp = standing.copy()
+        if i < 15:                                       # sweep the left arm 130 degrees across, level
+            f = min(1.0, (i + 1) / 8)
+            a, e = np.radians(130.0 * f), np.radians(-90.0 * (1 - f))
+            reach = np.array([np.cos(a) * np.cos(e), -np.sin(a) * np.cos(e), np.sin(e)])
+            kp[rt.L_ELBOW] = kp[rt.L_SHOULDER] + 0.25 * reach
+            kp[rt.L_WRIST] = kp[rt.L_SHOULDER] + 0.5 * reach
+        frames.append(_clip_frame(i, kp, scores))
+    motion = RETARGET.retarget(tuple(frames))
+    poses = G1.forward(motion.q[-1])
+    upper = _direction(poses, "l_shoulder", "l_elbow")
+    assert np.degrees(np.arccos(-upper[2])) < 30.0, "the arm is still wound up after the dancer lowered it"
