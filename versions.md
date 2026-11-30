@@ -19,6 +19,15 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.1.2 — the arms stay out of the body · 4.1.2 · 2026-11-30
+
+The G1's arm went through its own chest when the dancer swung an arm across
+theirs: on its shorter arms and deeper chest the dancer's directions point into
+it, and the arm targets, which turn with the waist, gave the waist a phantom pull
+that swung the torso away from the dancer's. The forearms and hands are now kept
+out of the torso, hips and thighs, the torso follows the dancer's turn, and an arm
+joint is held to half its motor's speed (43% peak on the clip, from 45%).
+
 ### v4.1.1 — a mirrored turn, and flat feet · 4.1.1 · 2026-11-30
 
 Two bugs seen on the reference clip. RTMW3D sometimes reads a side-on turn in
