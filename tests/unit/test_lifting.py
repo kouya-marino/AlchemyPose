@@ -106,6 +106,8 @@ def test_a_peakless_keypoint_is_zeroed_in_3d_too() -> None:
 
 # ------------------------------------------------------- a turn seen in mirror
 
+from dataclasses import replace  # noqa: E402
+
 from alchemypose.core.lifting import facing_x, unmirror_turn, unmirror_turns  # noqa: E402
 from alchemypose.core.schema import PersonPose, PoseFrame  # noqa: E402
 
@@ -238,3 +240,14 @@ def test_feet_that_confirm_a_reading_stop_the_bridge() -> None:
     assert facing_x(fixed[0].people[0].keypoints_3d) < -0.5
     np.testing.assert_array_equal(fixed[1].people[0].keypoints_3d, frames[1].people[0].keypoints_3d)
     np.testing.assert_array_equal(fixed[2].people[0].keypoints_3d, frames[2].people[0].keypoints_3d)
+
+
+def test_untracked_people_are_never_bridged_onto_each_other() -> None:
+    """A photograph: two people, no track ids, one timestamp. One mirror must not flip the other."""
+    mirrored = _frame(0, True).people[0]
+    other = _frame(0, True, feet_deg=(0.0, -90.0)).people[0]   # mirrored reading, feet cannot judge
+    photo = PoseFrame(frame_index=0, timestamp_s=None, image_size=(1080, 1920),
+                      people=(replace(mirrored, track_id=None), replace(other, track_id=None)))
+    fixed = unmirror_turns((photo,))[0]
+    assert facing_x(fixed.people[0].keypoints_3d) < -0.5
+    np.testing.assert_array_equal(fixed.people[1].keypoints_3d, other.keypoints_3d)

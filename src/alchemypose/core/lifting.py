@@ -194,11 +194,14 @@ def unmirror_turns(frames: tuple[PoseFrame, ...]) -> tuple[PoseFrame, ...]:
     reading; frames the model already reads the right way round are left as
     they are, and do not stop it.
     """
-    tracks: dict[int, list[tuple[int, int]]] = {}
+    # A person without a track id is on their own: nothing says the
+    # untracked people of a photograph, or of two frames, are one person.
+    tracks: dict[object, list[tuple[int, int]]] = {}
     for f, frame in enumerate(frames):
         for p, person in enumerate(frame.people):
             if person.keypoints_3d is not None:
-                tracks.setdefault(person.track_id if person.track_id is not None else -1, []).append((f, p))
+                key = person.track_id if person.track_id is not None else ("untracked", f, p)
+                tracks.setdefault(key, []).append((f, p))
     flips: set[tuple[int, int]] = set()
     for members in tracks.values():
         people = [frames[f].people[p] for f, p in members]
