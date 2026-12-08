@@ -27,8 +27,9 @@ def _motion(q: np.ndarray, valid: np.ndarray | None = None, fps: float = 30.0) -
 
 
 def _dance(count: int = 12) -> np.ndarray:
+    """Between two poses the retarget could give: arms out of the body, soles level."""
     rng = np.random.default_rng(4)
-    a, b = rng.uniform(G1.lower, G1.upper, (2, 29)) * 0.5
+    a, b = (RETARGET.settle(x) for x in rng.uniform(G1.lower, G1.upper, (2, 29)) * 0.5)
     return a + np.linspace(0.0, 1.0, count)[:, None] * (b - a)
 
 
@@ -55,7 +56,10 @@ def test_the_move_in_starts_still_and_lands_on_the_first_frame_within_the_speed_
     hold = int(round(stand.HOLD_S * reference.fps))
     assert np.abs(np.diff(reference.joint_pos[: hold + 1], axis=0)).max() == 0.0, "standing still first"
     peak = np.abs(np.gradient(reference.joint_pos, 1.0 / reference.fps, axis=0))[standing].max(axis=0)
-    assert np.all(peak <= 0.5 * LIMITS * 1.05), "the moves keep to the same budget as the dance"
+    allowed = np.minimum(0.5 * LIMITS, 3.0)
+    assert np.all(peak <= allowed * 1.05), "the moves keep to the same speed limit as the dance"
+    tilts = [max(RETARGET.feet(x)[:2]) for x in reference.joint_pos[standing]]
+    assert max(tilts) <= 10.0 + 1e-6, "and keep the soles level on the way"
 
 
 def test_a_pose_far_from_standing_takes_longer_than_one_close_to_it() -> None:

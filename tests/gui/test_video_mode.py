@@ -199,14 +199,20 @@ def test_the_g1s_stand_up_lengthens_the_window_timeline(qtbot, window, clip_file
     qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
     window.transport.set_position(4)
     window.robot.padding = Padding(5, 6)
+    # Standing up, frames 0-5 at the clip's pace, 6-8 slowed to a third for the G1, the rest, back to standing.
+    slowed = np.r_[np.arange(6), np.repeat([6, 7, 8], 3), np.arange(9, 12)]
+    window.robot.timeline = np.r_[np.zeros(5, int), slowed, np.full(6, 11)]
     window._apply_robot_padding()
-    assert window.transport.slider.maximum() == 5 + 12 + 6 - 1
+    assert window.transport.slider.maximum() == 5 + 18 + 6 - 1
     assert window.video.frame_index == 4 and window.transport.position == 9
     window.transport.set_position(0)
     assert "standing up" in window.transport.time_label.text()
+    window.transport.set_position(5 + 10)
+    assert window.video.frame_index == 7 and "clip at" in window.transport.time_label.text()
     window.transport.set_position(window.transport.slider.maximum())
     assert "back to standing" in window.transport.time_label.text()
     window.robot.padding = Padding(0, 0)
+    window.robot.timeline = None
     window._apply_robot_padding()
     assert window.transport.slider.maximum() == 11
 

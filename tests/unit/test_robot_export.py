@@ -110,13 +110,14 @@ def test_a_planted_root_moves_opposite_to_a_sliding_stance_foot() -> None:
 def test_auto_slowdown_brings_the_fastest_joint_inside_the_budget() -> None:
     count = 31
     q = np.zeros((count, 29))
-    knee = G1.index("left_knee_joint")
-    q[:, knee] = np.linspace(0.0, 2.5, count)                     # 2.5 rad in 1 s
+    # The waist: a knee bent alone tilts the sole, which the export levels, and that adds motion of its own.
+    waist = G1.index("waist_yaw_joint")
+    q[:, waist] = np.linspace(0.0, 1.0, count)                    # 1 rad in 1 s
     limits = np.array([j.velocity for j in G1.actuated])
-    budget = 1.25 / limits[knee]                                  # allow only 1.25 rad/s on that knee
+    budget = 0.5 / limits[waist]                                  # allow only 0.5 rad/s on the waist
     reference = export.build_reference(_motion(q), RETARGET, root="fixed", slowdown="auto", budget=budget, stand=False)
     assert reference.metadata["slowdown"] == pytest.approx(2.0, rel=0.05)
-    assert np.abs(reference.joint_vel[:, knee]).max() <= 1.25 * 1.05
+    assert np.abs(reference.joint_vel[:, waist]).max() <= 0.5 * 1.05
     assert reference.times[-1] == pytest.approx(2.0, abs=0.05)
 
 

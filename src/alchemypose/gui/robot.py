@@ -5,10 +5,14 @@ take tens of seconds — and playback then reads joint angles by frame index,
 exactly as the skeleton reads keypoints. Threading follows ``gui/bridge.py``:
 the worker thread only emits; every slot runs on the GUI thread.
 
-A clip's motion is shown with the G1 standing up into it and back out
-(``robot.stand``): ``padding`` says how many frames that adds before and after,
-and the window lengthens its timeline by as much. The speed report is of the
-dance alone.
+A clip's motion is shown as the robot would perform it: stretched in time
+wherever the dancer moves faster than the robot's speed limit allows
+(``robot.timing``), with the G1 standing up into it and back out
+(``robot.stand``). ``timeline`` says which clip frame each robot frame shows,
+so the window plays the video at the robot's pace; ``padding`` how many frames
+the standing adds before and after. Changing the limit re-times the motion
+without retargeting it again. The speed report is of the dance alone, as
+retargeted, against the limit.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from PySide6.QtCore import QObject, Signal
 from alchemypose.core.schema import PoseFrame
 from alchemypose.robot.retarget import TARGET_NAMES, Retargeter, RobotMotion, SpeedReport, speed_report
 from alchemypose.robot.stand import Padding, with_stand
+from alchemypose.robot.timing import DEFAULT_MAX_SPEED, Stretch, clip_frames, fit_speed, speed_caps
 from alchemypose.robot.urdf import Robot
 
 
@@ -33,7 +38,7 @@ class RobotController(QObject):
     failed = Signal(str)
 
     _model_loaded = Signal(object, object, int)
-    _retargeted = Signal(object, object, object, int)     # RobotMotion as shown, the dance alone, hips
+    _retargeted = Signal(object, object, object, int)     # RobotMotion as shown, (dance, dense path), Retargeter
     _failed = Signal(str, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -46,6 +51,15 @@ class RobotController(QObject):
         self.dance: RobotMotion | None = None
         self.report: SpeedReport | None = None
         self.padding = Padding(0, 0)
+        #: The clip frame each frame of ``motion`` shows (``None`` until a motion is ready).
+        self.timeline: np.ndarray | None = None
+        #: The speed limit (rad/s, every joint; ``None``: the motors' budget alone) and how the clip is slowed.
+        self.max_speed: float | None = DEFAULT_MAX_SPEED
+        self.stretch: Stretch = "local"
+        self.hands = "inspire"
+        self._retargeter: Retargeter | None = None
+        #: The dance with the poses between its frames made feasible (``Retargeter.dense_path``), timed on demand.
+        self._path: RobotMotion | None = None
         self._hips: dict[str, np.ndarray] = {}
         self._generation = 0
         self._stop = threading.Event()
@@ -88,13 +102,16 @@ class RobotController(QObject):
         self._generation += 1
         self.motion = None
         self.dance = None
+        self._path = None
         self.report = None
         self.padding = Padding(0, 0)
+        self.timeline = None
         generation, stop = self._generation, self._stop
+        max_speed, stretch, hands = self.max_speed, self.stretch, self.hands
 
         def run() -> None:
             try:
-                retargeter = Retargeter(robot)
+                retargeter = Retargeter(robot, hands=hands)
 
                 def tick(done: int, total: int) -> None:
                     if stop.is_set():
@@ -103,23 +120,34 @@ class RobotController(QObject):
                         self.progress.emit(done, total)
 
                 dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick)
-                limits = np.array([j.velocity for j in robot.actuated])
-                shown, _ = with_stand(dance, limits, retargeter.sole_height)
+                path = retargeter.dense_path(dance)
+                shown = timed(path, retargeter, max_speed, stretch)
             except _Superseded:
                 return
             except Exception as exc:  # noqa: BLE001
                 self._failed.emit(f"retargeting failed: {exc}", generation)
                 return
-            self._retargeted.emit(shown, dance, retargeter.rest.hips, generation)
+            self._retargeted.emit(shown, (dance, path), retargeter, generation)
 
         threading.Thread(target=run, name="alchemypose-retarget", daemon=True).start()
+
+    def set_timing(self, max_speed: float | None, stretch: str) -> None:
+        """Use a new speed limit or way of slowing; the motion on screen is re-timed at once (no new retarget)."""
+        self.max_speed = max_speed
+        self.stretch = "even" if stretch == "even" else "local"
+        dance, path, retargeter = self.dance, self._path, self._retargeter
+        if dance is None or path is None or retargeter is None or self.robot is None:
+            return
+        self._show(timed(path, retargeter, self.max_speed, self.stretch), dance)
 
     def cancel(self) -> None:
         self._stop.set()
         self.motion = None
         self.dance = None
+        self._path = None
         self.report = None
         self.padding = Padding(0, 0)
+        self.timeline = None
 
     def pose(self, index: int) -> tuple[np.ndarray, np.ndarray, float] | None:
         motion = self.motion
@@ -152,21 +180,38 @@ class RobotController(QObject):
         self.model_ready.emit(robot, meshes)
 
     def _on_retargeted(
-        self, shown: RobotMotion, dance: RobotMotion, hips: dict[str, np.ndarray], generation: int
+        self, shown: RobotMotion, retargeted: tuple[RobotMotion, RobotMotion], retargeter: Retargeter, generation: int
     ) -> None:
         if generation != self._generation or self.robot is None:
             return
+        dance, self._path = retargeted
+        self._retargeter = retargeter
+        self._hips = retargeter.rest.hips
+        self._show(shown, dance)
+
+    def _show(self, shown: RobotMotion, dance: RobotMotion) -> None:
+        assert self.robot is not None
         self.motion, self.dance = shown, dance
-        self._hips = hips
         lead = int(shown.extras.get("stand_lead_frames", 0))  # type: ignore[call-overload]
         tail = int(shown.extras.get("stand_tail_frames", 0))  # type: ignore[call-overload]
         self.padding = Padding(lead, tail)
-        self.report = speed_report(dance, np.array([j.velocity for j in self.robot.actuated]))
+        clip = shown.clip_time if shown.clip_time is not None else shown.times
+        self.timeline = clip_frames(clip, dance.times)
+        limits = np.array([j.velocity for j in self.robot.actuated])
+        self.report = speed_report(dance, limits, max_speed=self.max_speed)
         self.motion_ready.emit(dance, self.report)
 
     def _on_failed(self, message: str, generation: int) -> None:
         if generation == self._generation:
             self.failed.emit(message)
+
+
+def timed(path: RobotMotion, retargeter: Retargeter, max_speed: float | None, stretch: Stretch) -> RobotMotion:
+    """``path`` (``Retargeter.dense_path``) as the robot would perform it: in its speed limit, standing at both ends."""
+    limits = np.array([j.velocity for j in retargeter.robot.actuated])
+    fitted = fit_speed(path, speed_caps(limits, max_speed), stretch)
+    shown, _ = with_stand(fitted, limits, retargeter.sole_height, max_speed=max_speed, settle=retargeter.settle)
+    return shown
 
 
 class _Superseded(Exception):

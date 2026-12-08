@@ -100,9 +100,9 @@ def test_the_g1_toggle_switches_to_3d_and_loads_the_model(qtbot, reporter, monke
     assert not window.robot_view.isVisible()
 
 
-def test_a_finished_motion_poses_the_robot_and_reports_its_speed(qtbot, reporter) -> None:  # type: ignore[no-untyped-def]
+def test_a_motion_too_fast_for_the_limit_is_slowed_and_the_video_with_it(qtbot, reporter) -> None:  # type: ignore[no-untyped-def]
     from alchemypose.gui.main_window import MainWindow
-    from alchemypose.robot.retarget import RobotMotion, speed_report
+    from alchemypose.robot.retarget import Retargeter, RobotMotion
 
     window = MainWindow(reporter=reporter, engine_factory=lambda: None)  # type: ignore[arg-type,return-value]
     qtbot.addWidget(window)
@@ -113,15 +113,30 @@ def test_a_finished_motion_poses_the_robot_and_reports_its_speed(qtbot, reporter
     window.robot_view.load(G1, [])
     count = 31
     q = np.zeros((count, 29))
-    q[:, 3] = np.linspace(0, 20.0, count)               # far too fast: 20 rad/s on a knee
-    motion = RobotMotion(G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
-                         np.full(count, 0.8), np.ones(count, dtype=bool), np.zeros(count), np.eye(3))
-    report = speed_report(motion, np.array([j.velocity for j in G1.actuated]))
-    window.robot.motion, window.robot.report = motion, report
-    window._on_robot_motion(motion, report)
-    assert "too fast" in window.status
-    assert window.transport.speed < 1.0, "a slower playback rate is suggested"
+    q[:, G1.index("left_elbow_joint")] = np.r_[np.zeros(15), np.linspace(0, 1.2, 4), np.full(12, 1.2)]
+    retargeter = Retargeter(G1, trajectory_sigma=0.0)
+    dance = RobotMotion(G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
+                        np.full(count, 0.8), np.ones(count, dtype=bool), np.zeros(count), np.eye(3))
+    window.robot._retargeter = retargeter
+    window.robot._hips = retargeter.rest.hips
+    window.robot.set_timing(3.0, "local")                  # nothing to re-time yet
+    from alchemypose.gui.robot import timed
+
+    path = retargeter.dense_path(dance)
+    window.robot._path = path
+    window.robot._show(timed(path, retargeter, 3.0, "local"), dance)    # 0.4 rad a frame: 12 rad/s
+    assert "too fast for 3 rad/s" in window.status and "slowed" in window.status
+    shown, timeline = window.robot.motion, window.robot.timeline
+    assert shown is not None and timeline is not None and len(timeline) == len(shown.q)
+    steps = np.abs(np.diff(shown.q, axis=0)).max(axis=1) * 30.0
+    assert steps.max() <= 3.0 * 1.01, "no joint faster than the limit"
+    assert timeline[0] == 0 and timeline[-1] == count - 1 and np.all(np.diff(timeline) >= 0)
     assert window.robot_view.last_pose is not None
+    local = len(shown.q)
+    window.robot_view.stretch_box.setCurrentIndex(1)       # the whole clip, evenly
+    assert window.robot.stretch == "even" and len(window.robot.motion.q) > local  # type: ignore[union-attr]
+    window.robot_view.speed_box.setValue(0.0)              # the motors' budget only: within it as danced
+    assert window.robot.max_speed is None and "within the motors' budget" in window.status
 
 
 def test_g1_export_needs_a_motion_and_then_writes_a_reference(qtbot, reporter, tmp_path) -> None:  # type: ignore[no-untyped-def]

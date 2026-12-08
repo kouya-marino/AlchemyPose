@@ -85,12 +85,19 @@ def test_a_pose_the_robot_can_make_is_recovered_from_its_own_keypoints(seed: int
     rng = np.random.default_rng(seed)
     # Moderate poses: well inside the limits, waist and wrists left near neutral,
     # and clear of the robot's own body — a random draw can put an elbow
-    # through the torso, which no G1 can do and the retarget keeps out of.
+    # through the torso, which no G1 can do and the retarget keeps out of —
+    # and with level soles, well inside the tilt the retarget allows.
     while True:
         q_true = rng.uniform(G1.lower, G1.upper) * 0.35
         for name in ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"):
             q_true[G1.index(name)] = 0.0
-        if RETARGET.intrusion(q_true) == 0.0:
+        for side in ("left", "right"):                       # the ankle undoes the hip and knee: a level sole
+            pitch = q_true[G1.index(f"{side}_hip_pitch_joint")] + q_true[G1.index(f"{side}_knee_joint")]
+            q_true[G1.index(f"{side}_ankle_pitch_joint")] = -pitch
+            q_true[G1.index(f"{side}_ankle_roll_joint")] = -q_true[G1.index(f"{side}_hip_roll_joint")]
+        q_true = np.clip(q_true, G1.lower, G1.upper)
+        left, right, _lift = RETARGET.feet(q_true)
+        if RETARGET.intrusion(q_true) == 0.0 and max(left, right) <= rt.FOOT_TILT_PUSH_DEG - 2.0:
             break
     kp, scores = _human_from_robot(q_true)
     # Warm-started call after call, as a clip does: a held pose settles. One
@@ -530,11 +537,12 @@ def test_an_arm_left_in_the_body_is_moved_out_by_the_arm_alone() -> None:
     q[G1.index("left_shoulder_roll_joint")] = -0.9                       # swung in, through the torso
     q[G1.index("left_elbow_joint")] = 1.0
     assert RETARGET.intrusion(q) > 0.05
-    cleared = RETARGET.clear_of_body(q)
+    cleared = RETARGET.settle(q)
     assert RETARGET.intrusion(cleared) <= rt.CLEARANCE_M
-    arm = [j for j, name in enumerate(G1.joint_names) if name.startswith("left_") and "leg" not in name
-           and any(k in name for k in ("shoulder", "elbow", "wrist"))]
-    others = np.setdiff1d(np.arange(29), arm)
+    # The arms only: the left one out of the torso, the right one out of the
+    # way of the left's 26 cm Inspire hand. Never the waist or a leg.
+    arms = [j for j, name in enumerate(G1.joint_names) if any(k in name for k in ("shoulder", "elbow", "wrist"))]
+    others = np.setdiff1d(np.arange(29), arms)
     np.testing.assert_array_equal(cleared[others], q[others])
 
 
@@ -561,10 +569,30 @@ def test_a_hand_in_the_body_is_turned_out_by_its_wrist_alone() -> None:
     """As for its target. Pushed out by the whole arm, a hand turned to the chest swung the arm behind the back."""
     q = _left_arm(shoulder_pitch=-0.6, shoulder_yaw=-1.0, wrist_pitch=-1.5, wrist_yaw=-1.5)
     poses, axes, origins = G1.forward_with_axes(q)
-    assert RETARGET.intrusion(q) > 0.05
-    rows, _ = RETARGET._keep_out_rows(poses, axes, origins)
+    rubber = Retargeter(G1, hands="rubber")       # the long Inspire hand also meets the other arm here
+    assert rubber.intrusion(q) > 0.05
+    rows = rubber._keep_out_rows(poses, axes, origins)[0]
     moved = {G1.joint_names[j] for j in np.flatnonzero(np.abs(rows).sum(axis=0))}
     assert moved and all(name.startswith("left_wrist_") for name in moved), moved
+
+
+def test_two_arms_in_each_other_are_pushed_apart_by_both_arms() -> None:
+    """The Inspire hand is 26 cm long: reaching across the chest, it meets the other arm."""
+    q = _left_arm(shoulder_pitch=-0.6, shoulder_yaw=-1.0, wrist_pitch=-1.5, wrist_yaw=-1.5)
+    poses, axes, origins = G1.forward_with_axes(q)
+    centres = RETARGET._sphere_centres(poses)
+    assert RETARGET._arm_contacts(centres), "the left hand is against the right arm"
+    settled = RETARGET.settle(q)
+    assert not RETARGET._arm_contacts(RETARGET._sphere_centres(G1.forward(settled)))
+    moved = {G1.joint_names[j] for j in np.flatnonzero(settled != q)}
+    assert any(name.startswith("right_") for name in moved), "the other arm makes way too"
+    assert all(any(k in name for k in ("shoulder", "elbow", "wrist")) for name in moved), moved
+
+
+def test_the_hands_are_a_choice_and_an_unknown_one_is_refused() -> None:
+    assert Retargeter(G1).hands == "inspire"
+    with pytest.raises(ValueError, match="inspire"):
+        Retargeter(G1, hands="dex3")
 
 
 def _arm_clip(directions: list[tuple[float, float, float]]) -> tuple[PoseFrame, ...]:
@@ -588,10 +616,10 @@ def test_an_arm_flung_overhead_is_held_to_the_speed_budget() -> None:
 
 def test_no_arm_is_left_in_the_body_by_smoothing_between_clear_poses() -> None:
     """Whatever each frame's solve gives: the reference clip's elbow sank 5.6 cm in between two clear frames."""
-    forward = _left_arm(shoulder_pitch=-1.4, shoulder_roll=-0.4, elbow=1.0)
-    back = _left_arm(shoulder_pitch=1.0, shoulder_roll=-0.4, elbow=1.0)
+    forward = _left_arm(shoulder_pitch=-1.4, shoulder_roll=-0.2, elbow=1.5)
+    back = _left_arm(shoulder_pitch=1.0, shoulder_roll=-0.2, elbow=1.5)
     assert RETARGET.intrusion(forward) == RETARGET.intrusion(back) == 0.0
-    assert RETARGET.intrusion((forward + back) / 2) > 0.05
+    assert RETARGET.intrusion((forward + back) / 2) > 0.035
 
     class Alternating(Retargeter):
         calls = 0

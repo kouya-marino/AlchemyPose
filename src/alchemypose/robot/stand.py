@@ -12,23 +12,29 @@ pose mjlab starts every G1 from, so a reference that begins there begins where
 training does. Joints it does not name are zero.
 
 **The move** follows a minimum-jerk curve (zero velocity and acceleration at
-both ends), timed so that no joint exceeds ``budget`` of its rated speed — the
-same budget the dance itself is held to — and never shorter than
-``MIN_MOVE_S``. A minimum-jerk move's peak speed is 15/8 of its average.
+both ends), timed so that no joint exceeds the speed the dance itself is held
+to — ``budget`` of its rated speed, and at most ``max_speed`` (see
+``robot.timing``) — and never shorter than ``MIN_MOVE_S``. A minimum-jerk
+move's peak speed is 15/8 of its average.
 
 The move is in joint space and kinematic: if the dance starts in a wider
-stance than the standing pose, the feet slide to it rather than step.
+stance than the standing pose, the feet slide to it rather than step. Blended
+joint by joint, a sole can tilt on the way between two level ones (17 degrees
+on one clip), so each added frame can be passed through ``settle`` — the
+retargeter's ``Retargeter.settle`` — which levels it again.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 from alchemypose.robot.retarget import RobotMotion
+from alchemypose.robot.timing import DEFAULT_BUDGET, speed_caps, stretch_factors, warp
 
 F64 = NDArray[np.float64]
 
@@ -63,9 +69,11 @@ def stand_q(joint_names: list[str]) -> F64:
     return q
 
 
-def move_seconds(q_from: F64, q_to: F64, limits: F64, budget: float = 0.5) -> float:
-    """How long a minimum-jerk move takes with every joint within ``budget`` of ``limits``."""
-    needed = MIN_JERK_PEAK * np.abs(q_to - q_from) / (budget * limits)
+def move_seconds(
+    q_from: F64, q_to: F64, limits: F64, budget: float = DEFAULT_BUDGET, max_speed: float | None = None
+) -> float:
+    """How long a minimum-jerk move takes with every joint within ``budget`` of ``limits`` and under ``max_speed``."""
+    needed = MIN_JERK_PEAK * np.abs(q_to - q_from) / speed_caps(limits, max_speed, budget)
     return max(MIN_MOVE_S, float(needed.max(initial=0.0)))
 
 
@@ -75,20 +83,60 @@ def min_jerk(count: int) -> F64:
     return 10 * tau**3 - 15 * tau**4 + 6 * tau**5
 
 
-def lead_in(stand: F64, first: F64, limits: F64, fps: float, budget: float = 0.5) -> F64:
+Settle = Callable[[F64], F64]
+
+
+def _move(
+    q_from: F64, q_to: F64, limits: F64, fps: float, budget: float, max_speed: float | None, settle: Settle | None
+) -> F64:
+    """``(n, J)``: the move from ``q_from`` (exclusive) to ``q_to`` (inclusive), within the joints' speeds.
+
+    Levelling a sole or moving a hand out of the way on the way bends the
+    curve, and can make a joint faster than planned where it starts; the
+    settled move is then slowed there (``robot.timing``), so it keeps to the
+    same limit as the dance.
+    """
+    caps = speed_caps(limits, max_speed, budget)
+    count = int(np.ceil(move_seconds(q_from, q_to, limits, budget, max_speed) * fps))
+    frames = q_from + np.outer(min_jerk(count), q_to - q_from)
+    if settle is None:
+        return frames
+    # In order, each from the last one's correction faded out towards the
+    # end, so neighbouring frames are pushed the same way round.
+    correction = np.zeros(len(q_from))
+    for k in range(count):
+        left = count - k
+        settled = settle(frames[k] + correction * (left - 1) / left)
+        correction = settled - frames[k]
+        frames[k] = settled
+    path = np.vstack([q_from, frames])
+    times = np.arange(len(path)) / fps
+    factors = stretch_factors(path, times, caps, "local")
+    if factors.max() <= 1.0 + 1e-9:
+        return frames
+    _robot_t, source = warp(times, factors, fps)
+    slowed = np.stack([np.interp(source, times, path[:, j]) for j in range(path.shape[1])], axis=1)
+    return slowed[1:]
+
+
+def lead_in(
+    stand: F64, first: F64, limits: F64, fps: float, budget: float = DEFAULT_BUDGET,
+    max_speed: float | None = None, settle: Settle | None = None,
+) -> F64:
     """``(n, J)``: standing held for ``HOLD_S``, then a move that ends on ``first`` (exclusive)."""
     hold = int(round(HOLD_S * fps))
-    move = int(np.ceil(move_seconds(stand, first, limits, budget) * fps))
-    s = min_jerk(move)[:-1]                          # the clip's first frame is the move's last
-    return np.vstack([np.tile(stand, (hold + 1, 1)), stand + np.outer(s, first - stand)])
+    move = _move(stand, first, limits, fps, budget, max_speed, settle)[:-1]   # the clip's first frame ends it
+    return np.vstack([np.tile(stand, (hold + 1, 1)), move])
 
 
-def lead_out(last: F64, stand: F64, limits: F64, fps: float, budget: float = 0.5) -> F64:
+def lead_out(
+    last: F64, stand: F64, limits: F64, fps: float, budget: float = DEFAULT_BUDGET,
+    max_speed: float | None = None, settle: Settle | None = None,
+) -> F64:
     """``(n, J)``: a move from ``last`` (exclusive) to standing, then standing held for ``HOLD_S``."""
     hold = int(round(HOLD_S * fps))
-    move = int(np.ceil(move_seconds(last, stand, limits, budget) * fps))
-    s = min_jerk(move)
-    return np.vstack([last + np.outer(s, stand - last), np.tile(stand, (hold, 1))])
+    move = _move(last, stand, limits, fps, budget, max_speed, settle)
+    return np.vstack([move, np.tile(stand, (hold, 1))])
 
 
 @dataclass(frozen=True)
@@ -100,7 +148,8 @@ class Padding:
 
 
 def with_stand(
-    motion: RobotMotion, limits: F64, sole_height: object, budget: float = 0.5
+    motion: RobotMotion, limits: F64, sole_height: object, budget: float = DEFAULT_BUDGET,
+    max_speed: float | None = None, settle: Settle | None = None,
 ) -> tuple[RobotMotion, Padding]:
     """``motion`` with a lead-in from standing and a lead-out back to it, at its own frame rate.
 
@@ -108,7 +157,8 @@ def with_stand(
     ends there), and frames after the last hold the last. Added frames face the
     clip's first (or last) heading; their root height puts the lowest sole on
     the floor. ``sole_height(q, rotation)`` is ``Retargeter.sole_height``.
-    Per-frame targets and the human skeleton, if present, are NaN in added frames.
+    Per-frame targets and the human skeleton, if present, are NaN in added
+    frames; their ``clip_time`` is the clip's first (or last) moment.
     """
     seen = np.flatnonzero(motion.valid)
     if seen.size == 0 or len(motion.q) < 2:
@@ -125,8 +175,8 @@ def with_stand(
     held_height[last + 1:] = held_height[last]
     fps = motion.fps
     stand = stand_q(motion.joint_names)
-    before = lead_in(stand, q[first], limits, fps, budget)
-    after = lead_out(q[-1], stand, limits, fps, budget)
+    before = lead_in(stand, q[first], limits, fps, budget, max_speed, settle)
+    after = lead_out(q[-1], stand, limits, fps, budget, max_speed, settle)
     lead, tail = len(before), len(after)
 
     rotation = np.concatenate([
@@ -143,6 +193,7 @@ def with_stand(
         motion.times[-1] + dt * np.arange(1, tail + 1),
     ])
     nan = np.full(lead + tail, np.nan)
+    clip = motion.clip_time if motion.clip_time is not None else motion.times
 
     def pad(values: F64 | None) -> F64 | None:
         if values is None:
@@ -160,6 +211,7 @@ def with_stand(
         error=np.concatenate([nan[:lead], motion.error, nan[lead:]]),
         targets=pad(motion.targets),
         human=pad(motion.human),
+        clip_time=np.concatenate([np.full(lead, clip[0]), clip, np.full(tail, clip[-1])]),
         extras={**motion.extras, "stand_lead_frames": lead, "stand_tail_frames": tail},
     )
     return padded, Padding(lead, tail)

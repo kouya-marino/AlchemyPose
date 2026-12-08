@@ -310,6 +310,7 @@ class MainWindow(QMainWindow):
         self.robot.model_ready.connect(self._on_robot_model)
         self.robot.progress.connect(self._on_robot_progress)
         self.robot.motion_ready.connect(self._on_robot_motion)
+        self.robot_view.timing_changed.connect(self.robot.set_timing)
         self.robot.failed.connect(self._on_robot_failed)
         self.transport.speed_changed.connect(self.video.set_speed)
         QShortcut(QKeySequence("Space"), self, self._toggle_play)
@@ -542,25 +543,30 @@ class MainWindow(QMainWindow):
             self.set_status(f"G1 · posed from person {motion.track_id + 1} · miss {error_cm:.1f} cm")
             self._pose_robot(0)
             return
-        if report.slowdown > 1.0:
-            pace = f"too fast for the G1 — play at {1 / report.slowdown:.2f}× to stay within {report.budget:.0%}"
+        shown = self.robot.motion
+        limit = "the motors' budget" if self.robot.max_speed is None else f"{self.robot.max_speed:g} rad/s"
+        joint = report.worst_joint.replace("_joint", "").replace("_", " ")
+        if report.slowdown > 1.0 and shown is not None:
+            stretch = float(shown.extras.get("stretch", 1.0))  # type: ignore[arg-type]
+            slowest = float(shown.extras.get("slowest", 1.0))  # type: ignore[arg-type]
+            seconds = (len(motion.q) - 1) / max(motion.fps, 1e-9)
+            pace = (
+                f"too fast for {limit} (the {joint} peaks at {report.peak_velocity.max():.1f} rad/s) — "
+                f"slowed to {seconds * stretch:.1f} s from {seconds:.1f} s, up to {slowest:.1f}× at the fastest"
+            )
         else:
-            pace = "within the G1's speed"
-        self.set_status(
-            f"G1 · {len(motion.q)} frames · median miss {error_cm:.1f} cm · peak {report.worst_fraction:.0%} of "
-            f"{report.worst_joint.replace('_joint', '').replace('_', ' ')} motor speed · {pace}"
-        )
-        self.transport.suggest_speed(1.0 / report.slowdown if report.slowdown > 1.0 else 1.0)
+            pace = f"within {limit} as danced"
+        self.set_status(f"G1 · {len(motion.q)} frames · median miss {error_cm:.1f} cm · {pace}")
         self._apply_robot_padding()
         self._pose_robot(self.video.index if self.video.is_open else 0)
 
     def _apply_robot_padding(self) -> None:
-        """Lengthen the timeline by the G1's stand-up and return (or take them away); the frame stays put."""
+        """Play the video on the G1's timeline — slowed to its speed, standing at both ends — or the clip's own."""
         if not self.video.is_open:
             return
-        pad = self.robot.padding
-        self.video.set_padding(pad.lead, pad.tail)
-        self.transport.set_padding(pad.lead, pad.tail, self.video.index)
+        pad, timeline = self.robot.padding, self.robot.timeline
+        self.video.set_timeline(timeline)
+        self.transport.set_timeline(timeline, pad.lead, pad.tail, self.video.index)
 
     def _on_robot_failed(self, message: str) -> None:
         self.robot_view.show_message(message)
@@ -645,7 +651,7 @@ class MainWindow(QMainWindow):
         return lambda path: export_csv(result, path)
 
     def _g1_writer(self, suffix: str) -> Callable[[Path], None] | None:
-        """Reference motion for training, from the G1 retarget on screen (fixed root, auto slow-down)."""
+        """Reference motion for training, from the G1 retarget on screen (fixed root, slowed as on screen)."""
         # The dance alone: the window's copy already has a stand-up added for
         # display, and the export adds its own.
         motion, robot = self.robot.dance, self.robot.robot
@@ -655,9 +661,13 @@ class MainWindow(QMainWindow):
         from alchemypose.robot.retarget import Retargeter
 
         source = self._pending_source or ""
+        max_speed, stretch, hands = self.robot.max_speed, self.robot.stretch, self.robot.hands
 
         def write(path: Path) -> None:
-            reference = export.build_reference(motion, Retargeter(robot), root="fixed", slowdown="auto", source=source)
+            reference = export.build_reference(
+                motion, Retargeter(robot, hands=hands), root="fixed", slowdown="auto", max_speed=max_speed,
+                stretch=stretch, source=source,
+            )
             if suffix == "g1.npz":
                 export.save_npz(reference, path)
             else:
