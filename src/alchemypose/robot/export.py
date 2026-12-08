@@ -32,7 +32,7 @@ simulation; streaming it to a robot's motors would ignore balance entirely.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 
 from alchemypose import __version__
 from alchemypose.robot.retarget import TRAJECTORY_SIGMA_FRAMES, Retargeter, RobotMotion, speed_report
+from alchemypose.robot.stand import HOLD_S, STAND_SOURCE, lead_in, lead_out, stand_q
 
 F64 = NDArray[np.float64]
 RootMode = Literal["fixed", "planted"]
@@ -73,8 +74,10 @@ class ReferenceMotion:
     root_ang_vel: F64          # (T, 3) rad/s, world
     contacts: NDArray[np.bool_]  # (T, 2) left foot, right foot
     interpolated: NDArray[np.bool_]  # (T,) frames with no person, filled between neighbours
-    error: F64                 # (T,) retarget miss, metres (NaN where interpolated)
+    error: F64                 # (T,) retarget miss, metres (NaN where interpolated or standing)
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: (T,) frames added before and after the clip to stand up into it and return.
+    standing: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
     @property
     def frames(self) -> int:
@@ -119,10 +122,11 @@ def _trim_and_fill(motion: RobotMotion) -> tuple[RobotMotion, NDArray[np.bool_]]
     if not ok.all():
         for j in range(q.shape[1]):
             q[~ok, j] = np.interp(times[~ok], times[ok], q[ok, j])
-    trimmed = RobotMotion(
-        joint_names=motion.joint_names, times=times, q=q, root_rotation=motion.root_rotation[keep],
-        root_height=motion.root_height[keep], valid=ok, error=motion.error[keep],
-        camera_to_world=motion.camera_to_world, track_id=motion.track_id, extras=dict(motion.extras),
+    trimmed = replace(
+        motion, times=times, q=q, root_rotation=motion.root_rotation[keep], root_height=motion.root_height[keep],
+        valid=ok, error=motion.error[keep], extras=dict(motion.extras),
+        targets=None if motion.targets is None else motion.targets[keep],
+        human=None if motion.human is None else motion.human[keep],
     )
     return trimmed, ~ok
 
@@ -152,11 +156,14 @@ def build_reference(
     slowdown: float | Literal["auto"] = 1.0,
     budget: float = 0.5,
     source: str = "",
+    stand: bool = True,
 ) -> ReferenceMotion:
     """Turn a retargeted clip into a training reference.
 
     ``slowdown`` plays the motion that many times slower; ``"auto"`` picks the
     smallest one that keeps every joint within ``budget`` of its rated speed.
+    ``stand`` adds a lead-in from the standing pose and a lead-out back to it
+    (see ``robot.stand``), marked in ``ReferenceMotion.standing``.
     """
     trimmed, interpolated = _trim_and_fill(motion)
     yaw = np.unwrap(np.array([_heading(r) for r in trimmed.root_rotation]))
@@ -180,6 +187,25 @@ def build_reference(
         t = new_t
     else:
         q, error = trimmed.q, trimmed.error
+
+    standing = np.zeros(len(t), dtype=bool)
+    lead = tail = 0
+    if stand and len(t) > 1:
+        pose = stand_q(list(trimmed.joint_names))
+        before = lead_in(pose, q[0], limits, fps, budget)
+        after = lead_out(q[-1], pose, limits, fps, budget)
+        lead, tail = len(before), len(after)
+        upright = np.eye(3)
+        q = np.vstack([before, q, after])
+        yaw = np.concatenate([np.full(lead, yaw[0]), yaw, np.full(tail, yaw[-1])])
+        height = np.concatenate([
+            [retargeter.sole_height(x, upright) for x in before], height,
+            [retargeter.sole_height(x, upright) for x in after],
+        ])
+        interpolated = np.concatenate([np.zeros(lead, bool), interpolated, np.zeros(tail, bool)])
+        error = np.concatenate([np.full(lead, np.nan), error, np.full(tail, np.nan)])
+        standing = np.concatenate([np.ones(lead, bool), standing, np.ones(tail, bool)])
+        t = np.arange(len(q)) / fps
 
     count = len(t)
     soles = [_soles(retargeter, q[i], float(yaw[i]), float(height[i])) for i in range(count)]
@@ -212,7 +238,7 @@ def build_reference(
     from alchemypose.robot import assets
 
     exported = RobotMotion(
-        joint_names=trimmed.joint_names, times=t, q=q, root_rotation=np.tile(np.eye(3), (count, 1, 1)),
+        joint_names=list(trimmed.joint_names), times=t, q=q, root_rotation=np.tile(np.eye(3), (count, 1, 1)),
         root_height=height, valid=~interpolated, error=error, camera_to_world=trimmed.camera_to_world,
     )
     report = speed_report(exported, limits, budget)
@@ -241,11 +267,15 @@ def build_reference(
         "source": source,
         "interpolated_frames": int(interpolated.sum()),
         "contact_height_m": CONTACT_HEIGHT,
+        "stand_pose": STAND_SOURCE if stand else None,
+        "stand_lead_in_s": lead / fps,
+        "stand_lead_out_s": tail / fps,
+        "stand_hold_s": HOLD_S if stand else 0.0,
     }
     return ReferenceMotion(
         joint_names=list(trimmed.joint_names), fps=fps, times=t, root_pos=root_pos, root_quat=_yaw_quat(yaw),
         joint_pos=q, joint_vel=joint_vel, root_lin_vel=root_lin_vel, root_ang_vel=root_ang_vel,
-        contacts=contacts, interpolated=interpolated, error=error, metadata=metadata,
+        contacts=contacts, interpolated=interpolated, error=error, metadata=metadata, standing=standing,
     )
 
 
@@ -270,6 +300,7 @@ def save_npz(reference: ReferenceMotion, path: Path) -> None:
         contacts=reference.contacts,
         interpolated=reference.interpolated,
         error=reference.error,
+        standing=reference.standing,
         metadata=np.array(json.dumps(reference.metadata, ensure_ascii=False)),
     )
 
@@ -284,6 +315,8 @@ def load_npz(path: Path) -> ReferenceMotion:
             joint_vel=data["joint_vel"], root_lin_vel=data["root_lin_vel"], root_ang_vel=data["root_ang_vel"],
             contacts=data["contacts"], interpolated=data["interpolated"], error=data["error"],
             metadata=json.loads(str(data["metadata"])),
+            # Files from before 4.2.0 have no standing frames.
+            standing=data["standing"] if "standing" in data else np.zeros(len(data["times"]), dtype=bool),
         )
 
 
@@ -311,6 +344,7 @@ def from_unitree_rows(rows: F64, joint_names: list[str], fps: float = 30.0) -> R
         root_quat=np.column_stack([w, x, y, z]), joint_pos=rows[:, 7:], joint_vel=np.zeros((count, len(joint_names))),
         root_lin_vel=zeros3, root_ang_vel=zeros3, contacts=np.zeros((count, 2), dtype=bool),
         interpolated=np.zeros(count, dtype=bool), error=np.full(count, np.nan), metadata={"source": "unitree rows"},
+        standing=np.zeros(count, dtype=bool),
     )
 
 

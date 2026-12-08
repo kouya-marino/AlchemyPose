@@ -423,6 +423,9 @@ def retarget(
     root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
     slow: str = typer.Option("auto", help="Slow-down factor, or 'auto' to fit the motors' speed budget."),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
+    stand: bool = typer.Option(
+        True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
+    ),
     run_check: bool = typer.Option(
         False, "--check", help="Play the result through Unitree's MuJoCo model (sim extra)."
     ),
@@ -473,7 +476,8 @@ def retarget(
         retargeter = Retargeter(robot)
         motion = retargeter.retarget(smooth_frames(result.frames, fps), track_id=track)
         reference = export.build_reference(
-            motion, retargeter, root=root, slowdown=slowdown, budget=budget, source=str(path)  # type: ignore[arg-type]
+            motion, retargeter, root=root, slowdown=slowdown, budget=budget, source=str(path),  # type: ignore[arg-type]
+            stand=stand,
         )
     except (AlchemyPoseError, ValueError) as exc:
         raise _fail(str(exc)) from exc
@@ -483,7 +487,8 @@ def retarget(
     typer.echo(
         f"{reference.frames} frames at {reference.fps:g} fps · median miss {miss:.1f} cm · "
         f"peak {meta['peak_speed_fraction']:.0%} of {meta['peak_speed_joint']} speed · "
-        f"slowed {meta['slowdown']:.2f}x · root {root}",
+        f"slowed {meta['slowdown']:.2f}x · root {root}"
+        + (f" · stands {meta['stand_lead_in_s']:.1f} s in, {meta['stand_lead_out_s']:.1f} s out" if stand else ""),
         err=True,
     )
     if npz_out is not None:

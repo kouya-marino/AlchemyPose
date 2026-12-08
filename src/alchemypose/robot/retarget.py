@@ -47,7 +47,7 @@ balanceable.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -388,6 +388,12 @@ class RobotMotion:
     camera_to_world: F64       # (3, 3)
     track_id: int = 0
     extras: dict[str, object] = field(default_factory=dict)
+    #: (T, len(TARGET_NAMES), 3): where the solve asked each robot point to be,
+    #: pelvis frame; NaN where a point had no target. ``None`` if not recorded.
+    targets: F64 | None = None
+    #: (T, 133, 3): the dancer's keypoints in the same pelvis frame, hips'
+    #: midpoint at the origin, at the dancer's own size; NaN where not trusted.
+    human: F64 | None = None
 
     @property
     def fps(self) -> float:
@@ -397,6 +403,9 @@ class RobotMotion:
 
 
 Targets = dict[str, tuple[F64, float]]
+
+#: The order of ``RobotMotion.targets``' second axis.
+TARGET_NAMES: tuple[str, ...] = tuple(G1_POINTS)
 
 
 class Retargeter:
@@ -836,6 +845,9 @@ class Retargeter:
         heights = np.zeros(count)
         valid = np.zeros(count, dtype=bool)
         errors = np.full(count, np.nan)
+        aimed = np.full((count, len(TARGET_NAMES), 3), np.nan)
+        size = len(samples[0][1]) if samples else 0
+        human = np.full((count, size, 3), np.nan)
         q = np.zeros(joints)
         rotation = np.eye(3)
         heading_filter = OneEuroFilter(min_cutoff=0.8, beta=0.3)
@@ -867,6 +879,12 @@ class Retargeter:
                     closer = error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M)
                     if closer and self.intrusion(fresh) <= self.intrusion(warm) + 1e-3:
                         q, errors[t] = fresh, error
+                goals = self.targets(local, person.scores, self.robot.forward(q), plant_t, bias)
+                for k, name in enumerate(TARGET_NAMES):
+                    if name in goals:
+                        aimed[t, k] = goals[name][0]
+                trusted = person.scores >= MIN_SCORE
+                human[t, trusted] = local[trusted]
                 valid[t] = True
                 first = False
             q_all[t] = q
@@ -885,6 +903,8 @@ class Retargeter:
             error=errors,
             camera_to_world=to_world,
             track_id=track_id,
+            targets=aimed,
+            human=human,
         )
         if self.trajectory_sigma > 0.0:
             motion = smooth_motion(motion, self.lower, self.upper, self.trajectory_sigma)
@@ -997,12 +1017,7 @@ def smooth_motion(
     padded = np.pad(motion.q, ((radius, radius), (0, 0)), mode="edge")
     smoothed = np.stack([np.convolve(padded[:, j], kernel, mode="valid") for j in range(motion.q.shape[1])], axis=1)
     q = np.where(motion.valid[:, None], np.clip(smoothed, lower, upper), motion.q)
-    return RobotMotion(
-        joint_names=motion.joint_names, times=motion.times, q=q, root_rotation=motion.root_rotation,
-        root_height=motion.root_height, valid=motion.valid, error=motion.error,
-        camera_to_world=motion.camera_to_world, track_id=motion.track_id,
-        extras={**motion.extras, "trajectory_sigma_frames": sigma_frames},
-    )
+    return replace(motion, q=q, extras={**motion.extras, "trajectory_sigma_frames": sigma_frames})
 
 
 # ------------------------------------------------------------ speed and time
@@ -1056,15 +1071,15 @@ def retime(motion: RobotMotion, slowdown: float) -> RobotMotion:
     source = new_t / slowdown
     q = np.stack([np.interp(source, t, motion.q[:, j]) for j in range(motion.q.shape[1])], axis=1)
     nearest = np.clip(np.searchsorted(t, source), 0, len(t) - 1)
-    return RobotMotion(
-        joint_names=motion.joint_names,
+    return replace(
+        motion,
         times=new_t + motion.times[0],
         q=q,
         root_rotation=motion.root_rotation[nearest],
         root_height=np.interp(source, t, motion.root_height),
         valid=motion.valid[nearest],
         error=motion.error[nearest],
-        camera_to_world=motion.camera_to_world,
-        track_id=motion.track_id,
+        targets=None if motion.targets is None else motion.targets[nearest],
+        human=None if motion.human is None else motion.human[nearest],
         extras={**motion.extras, "slowdown": slowdown},
     )

@@ -81,6 +81,31 @@ def test_show_clamps_to_the_clip(qtbot, controller, tmp_path) -> None:  # type: 
     assert controller.index == 0
 
 
+def test_padding_lengthens_the_timeline_and_holds_the_end_frames(qtbot, controller, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    shown: list[int] = []
+    controller.frame_ready.connect(lambda position, _bgr, _view: shown.append(position))
+    controller.open(_clip(tmp_path))
+    controller.show(5)
+    controller.set_padding(3, 4)
+    assert (controller.index, controller.frame_index, controller.length) == (8, 5, 19), "the frame stays put"
+    controller.show(0)
+    assert controller.frame_index == 0 and shown[-1] == 0, "before the clip: its first frame, at position 0"
+    controller.show(999)
+    assert (controller.index, controller.frame_index) == (18, 11), "after it: the last frame"
+    controller.set_padding(0, 0)
+    assert (controller.index, controller.length) == (11, 12)
+
+
+def test_playback_runs_through_the_padding_to_the_end(qtbot, controller, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    controller.open(_clip(tmp_path))
+    _finish(qtbot, controller)
+    controller.set_padding(2, 3)
+    controller.show(0)
+    controller.play()
+    qtbot.waitUntil(lambda: not controller.playing, timeout=5000)
+    assert controller.index == 16 and controller.frame_index == 11
+
+
 def test_playback_advances_and_stops_at_the_end(qtbot, controller, tmp_path) -> None:  # type: ignore[no-untyped-def]
     controller.open(_clip(tmp_path))
     _finish(qtbot, controller)
@@ -165,6 +190,25 @@ def test_scrubbing_draws_that_frames_skeleton(qtbot, window, clip_file) -> None:
     window.transport.set_position(7)
     assert window.video.index == 7
     assert window.canvas_overlay.keypoint_item_count > 0
+
+
+def test_the_g1s_stand_up_lengthens_the_window_timeline(qtbot, window, clip_file) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.robot.stand import Padding
+
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
+    window.transport.set_position(4)
+    window.robot.padding = Padding(5, 6)
+    window._apply_robot_padding()
+    assert window.transport.slider.maximum() == 5 + 12 + 6 - 1
+    assert window.video.frame_index == 4 and window.transport.position == 9
+    window.transport.set_position(0)
+    assert "standing up" in window.transport.time_label.text()
+    window.transport.set_position(window.transport.slider.maximum())
+    assert "back to standing" in window.transport.time_label.text()
+    window.robot.padding = Padding(0, 0)
+    window._apply_robot_padding()
+    assert window.transport.slider.maximum() == 11
 
 
 def test_json_export_in_video_mode_is_the_whole_clip_raw(qtbot, window, clip_file, tmp_path) -> None:  # type: ignore[no-untyped-def]

@@ -486,6 +486,7 @@ class MainWindow(QMainWindow):
         """Show the G1 and put the current motion on it; it needs 3D keypoints, so switch to 3D."""
         if not on:
             self.robot.cancel()
+            self._apply_robot_padding()
             self.robot_view.hide()
             self._share_width()
             return
@@ -550,7 +551,16 @@ class MainWindow(QMainWindow):
             f"{report.worst_joint.replace('_joint', '').replace('_', ' ')} motor speed · {pace}"
         )
         self.transport.suggest_speed(1.0 / report.slowdown if report.slowdown > 1.0 else 1.0)
+        self._apply_robot_padding()
         self._pose_robot(self.video.index if self.video.is_open else 0)
+
+    def _apply_robot_padding(self) -> None:
+        """Lengthen the timeline by the G1's stand-up and return (or take them away); the frame stays put."""
+        if not self.video.is_open:
+            return
+        pad = self.robot.padding
+        self.video.set_padding(pad.lead, pad.tail)
+        self.transport.set_padding(pad.lead, pad.tail, self.video.index)
 
     def _on_robot_failed(self, message: str) -> None:
         self.robot_view.show_message(message)
@@ -561,7 +571,8 @@ class MainWindow(QMainWindow):
             return
         pose = self.robot.pose(index)
         if pose is not None:
-            self.robot_view.set_pose(*pose)
+            human, targets = self.robot.overlay(index)
+            self.robot_view.set_pose(*pose, human=human, targets=targets)
 
     # ------------------------------------------------------------------ export
 
@@ -635,7 +646,9 @@ class MainWindow(QMainWindow):
 
     def _g1_writer(self, suffix: str) -> Callable[[Path], None] | None:
         """Reference motion for training, from the G1 retarget on screen (fixed root, auto slow-down)."""
-        motion, robot = self.robot.motion, self.robot.robot
+        # The dance alone: the window's copy already has a stand-up added for
+        # display, and the export adds its own.
+        motion, robot = self.robot.dance, self.robot.robot
         if motion is None or robot is None:
             return None
         from alchemypose.robot import export

@@ -4,6 +4,11 @@ Each link's mesh is uploaded to the GPU once, as its own item; a new pose only
 moves the items (one 4x4 transform each), so playback costs forward kinematics
 and 35 matrix uploads, not 393,000 triangles re-sent per frame.
 
+Over the robot it can draw two skeletons: the dancer as the camera saw them
+(grey), and the targets the solve aimed the robot's points at (orange) — the
+dancer's bone directions rebuilt with the G1's own limb lengths. Where the
+robot's limb is not on the orange line, the robot could not get there.
+
 Like the skeleton panel, it shows a sentence instead where there is no OpenGL —
 and everything that decides *where* each link goes (``robot.urdf.Robot.forward``)
 runs without it.
@@ -17,13 +22,52 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from alchemypose.gui import theme
 from alchemypose.gui.view3d.widget import gl_unavailable_reason
 from alchemypose.robot.urdf import Robot
 
 F64 = NDArray[np.float64]
+
+#: The dancer's bones drawn over the robot: COCO-WholeBody body and feet.
+HUMAN_BONES: tuple[tuple[int, int], ...] = (
+    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12),
+    (11, 13), (13, 15), (12, 14), (14, 16),
+    (15, 17), (15, 18), (15, 19), (16, 20), (16, 21), (16, 22),
+)
+#: The targets' bones: each side's leg from its anchor, foot, and arm.
+TARGET_BONES: tuple[tuple[str, str], ...] = tuple(
+    bone
+    for s in "lr"
+    for bone in (
+        (f"{s}_hip", f"{s}_knee"), (f"{s}_knee", f"{s}_ankle"), (f"{s}_ankle", f"{s}_heel"),
+        (f"{s}_ankle", f"{s}_toe"), (f"{s}_heel", f"{s}_toe"),
+        (f"{s}_shoulder", f"{s}_elbow"), (f"{s}_elbow", f"{s}_wrist"), (f"{s}_wrist", f"{s}_hand"),
+    )
+) + (("l_hip", "r_hip"), ("l_shoulder", "r_shoulder"))
+HUMAN_RGBA = (0.72, 0.75, 0.82, 0.9)
+TARGET_RGBA = (1.0, 0.58, 0.12, 1.0)
+
+
+def bone_segments(
+    points: F64 | dict[str, F64], bones: tuple[tuple[Any, Any], ...], rotation: F64, height: float
+) -> NDArray[np.float32]:
+    """``(2N, 3)`` world line endpoints for every bone whose two ends are known (not NaN).
+
+    ``points`` are in the pelvis frame; the pelvis is turned by ``rotation`` and
+    raised to ``height``, as the robot is.
+    """
+    ends = []
+    for a, b in bones:
+        pa, pb = points[a], points[b]
+        if np.isfinite(pa).all() and np.isfinite(pb).all():
+            ends += [pa, pb]
+    if not ends:
+        return np.zeros((0, 3), dtype=np.float32)
+    world = np.asarray(ends) @ rotation.T + np.array([0.0, 0.0, height])
+    return world.astype(np.float32)
+
 
 #: The G1's two tones, from the URDF's own two materials.
 _BODY = (0.82, 0.84, 0.88, 1.0)
@@ -102,6 +146,20 @@ class RobotView(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._view: Any = None
         self._items: list[tuple[str, F64, Any]] = []     # (link, visual origin, GL item)
+        self._human_lines: Any = None
+        self._target_lines: Any = None
+        self._overlay: tuple[F64 | None, dict[str, F64] | None] = (None, None)
+        self.human_box = QCheckBox("Dancer")
+        self.human_box.setToolTip("The dancer as the camera saw them, hips on the robot's (grey)")
+        self.target_box = QCheckBox("Target")
+        self.target_box.setToolTip(
+            "Where the robot was asked to put each point: the dancer's pose at the G1's size (orange)"
+        )
+        for box, rgba in ((self.human_box, HUMAN_RGBA), (self.target_box, TARGET_RGBA)):
+            box.setChecked(True)
+            colour = ",".join(str(round(c * 255)) for c in rgba[:3])
+            box.setStyleSheet(f"QCheckBox {{ color: rgb({colour}); }}")
+            box.toggled.connect(self._redraw_overlay)
         self.robot: Robot | None = None
         self.last_pose: tuple[F64, F64, float] | None = None
         self.unavailable_reason = gl_unavailable_reason()
@@ -137,6 +195,12 @@ class RobotView(QWidget):
         view.addItem(grid)
         view.hide()
         self._view = view
+        bar = QHBoxLayout()
+        bar.setContentsMargins(8, 4, 8, 0)
+        bar.addWidget(self.human_box)
+        bar.addWidget(self.target_box)
+        bar.addStretch(1)
+        self._layout.addLayout(bar)
         self._layout.addWidget(view)
 
     def load(self, robot: Robot, meshes: list[PreparedMesh]) -> None:
@@ -157,11 +221,34 @@ class RobotView(QWidget):
                 item = gl.GLMeshItem(meshdata=mesh, smooth=True, shader=None, glOptions="opaque")
             self._view.addItem(item)
             self._items.append((link, origin, item))
+        # Over the meshes, never hidden inside them: drawn last, depth test off.
+        from OpenGL import GL
+
+        on_top = {
+            GL.GL_DEPTH_TEST: False, GL.GL_BLEND: True, GL.GL_CULL_FACE: False,
+            "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+        }
+        for attr in ("_human_lines", "_target_lines"):
+            if getattr(self, attr) is not None:
+                self._view.removeItem(getattr(self, attr))
+            lines = gl.GLLinePlotItem(mode="lines", width=2.5, antialias=True, glOptions=on_top)
+            lines.setDepthValue(10)
+            self._view.addItem(lines)
+            setattr(self, attr, lines)
         self._label.hide()
         self._view.show()
 
-    def set_pose(self, q: F64, rotation: F64, height: float) -> None:
+    def set_pose(
+        self,
+        q: F64,
+        rotation: F64,
+        height: float,
+        human: F64 | None = None,
+        targets: dict[str, F64] | None = None,
+    ) -> None:
+        """Pose the robot; ``human`` and ``targets`` (pelvis frame) are the overlay, ``None`` for none."""
         self.last_pose = (q, rotation, height)
+        self._overlay = (human, targets)
         if self._view is None or self.robot is None:
             return
         import pyqtgraph as pg
@@ -170,6 +257,36 @@ class RobotView(QWidget):
         for link, origin, item in self._items:
             world = poses[link] @ origin
             item.setTransform(pg.Transform3D(*world.astype(np.float32).reshape(-1)))
+        self._redraw_overlay()
+
+    def overlay_segments(self) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        """The overlay's line endpoints as last posed (dancer, targets), honouring the toggles."""
+        empty = np.zeros((0, 3), dtype=np.float32)
+        if self.last_pose is None:
+            return empty, empty
+        _q, rotation, height = self.last_pose
+        human, targets = self._overlay
+        dancer = empty
+        if human is not None and self.human_box.isChecked():
+            dancer = bone_segments(human, HUMAN_BONES, rotation, height)
+        aimed = empty
+        if targets is not None and self.target_box.isChecked():
+            aimed = bone_segments(targets, TARGET_BONES, rotation, height)
+        return dancer, aimed
+
+    def _redraw_overlay(self) -> None:
+        if self._human_lines is None or self._target_lines is None:
+            return
+        dancer, aimed = self.overlay_segments()
+        layers = ((self._human_lines, dancer, HUMAN_RGBA), (self._target_lines, aimed, TARGET_RGBA))
+        for lines, segments, rgba in layers:
+            # An empty array upsets pyqtgraph; one invisible segment stands in.
+            shown = len(segments) > 0
+            lines.setData(
+                pos=segments if shown else np.zeros((2, 3), np.float32),
+                color=rgba if shown else (0.0, 0.0, 0.0, 0.0),
+                mode="lines",
+            )
 
     def show_message(self, text: str) -> None:
         self._label.setText(text)

@@ -36,6 +36,8 @@ class TransportBar(QWidget):
         super().__init__()
         self._fps = 30.0
         self._frame_count = 0
+        self._lead = 0
+        self._tail = 0
 
         self.play_button = QPushButton("Play")
         self.play_button.setCheckable(True)
@@ -79,6 +81,7 @@ class TransportBar(QWidget):
     def configure(self, frame_count: int, fps: float) -> None:
         """Set up for a newly opened video, parked on frame 0."""
         self._frame_count = frame_count
+        self._lead = self._tail = 0
         self._fps = fps if fps > 0 else 30.0
         self.slider.blockSignals(True)
         try:
@@ -88,6 +91,22 @@ class TransportBar(QWidget):
             self.slider.blockSignals(False)
         self.set_playing(False)
         self._update_time(0)
+
+    def set_padding(self, lead: int, tail: int, position: int) -> None:
+        """Add ``lead`` positions before the clip and ``tail`` after; park at ``position``.
+
+        The padding is the G1 standing up into the clip and back out.
+
+        Times stay the clip's own: the stand-up reads as before 0:00.
+        """
+        self._lead, self._tail = lead, tail
+        self.slider.blockSignals(True)
+        try:
+            self.slider.setRange(0, max(0, lead + self._frame_count + tail - 1))
+            self.slider.setValue(position)
+        finally:
+            self.slider.blockSignals(False)
+        self._update_time(position)
 
     @property
     def position(self) -> int:
@@ -135,9 +154,15 @@ class TransportBar(QWidget):
 
     def _update_time(self, index: int) -> None:
         last = max(0, self._frame_count - 1)
-        self.time_label.setText(
-            f"{format_time(index / self._fps)} / {format_time(last / self._fps)}  ·  {index}"
-        )
+        frame = index - self._lead
+        if frame < 0:
+            where = "G1 standing up"
+        elif frame > last:
+            where = "G1 back to standing"
+        else:
+            where = str(frame)
+        shown = format_time(min(max(frame, 0), last) / self._fps)
+        self.time_label.setText(f"{shown} / {format_time(last / self._fps)}  ·  {where}")
 
     def _on_play_toggled(self, playing: bool) -> None:
         self.play_button.setText("Pause" if playing else "Play")
