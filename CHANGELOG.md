@@ -9,6 +9,72 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.3.0] — 2026-12-08
+
+The G1 now moves at a speed a real robot could keep, and the clip slows to match;
+its arms and Inspire hands are kept out of its whole body and of each other; and
+its feet stay steady.
+
+### Added
+
+- **A speed limit, and the clip at the robot's pace.** One limit for every joint
+  (default 3.0 rad/s, never more than half a motor's rated speed). Wherever the
+  dancer moves faster, the clip is stretched until no joint is over the limit, and
+  in the window the video is slowed with it: the timeline is the robot's, and the
+  time label shows the clip's clock, the G1's, and how slowly the clip runs there.
+  *Slow fast moments* (default) stretches only where needed, eased over a quarter
+  second; *slow whole clip* stretches evenly. The limit and the choice sit above
+  the robot panel; changing them re-times at once. New module `robot.timing`
+  (`speed_caps`, `fit_speed`, `stretch_motion`, `clip_frames`).
+- **The poses between frames.** Slowed, the robot passes through every pose
+  between two video frames, and a straight line between them can take an arm
+  through the body. `Retargeter.dense_path` splits steps larger than 0.05 rad and
+  keeps each in-between pose clear, in order; a step it cannot resolve stays
+  straight and is counted.
+- **Inspire hands.** The hands kept clear are the Inspire RH56DFQ (fingers open,
+  fitted to Unitree's own Inspire-hand collision meshes at the pinned commit), 26 cm
+  from the wrist with the thumb out; `Retargeter(hands="rubber")` /
+  `--hands rubber` for the stub hand.
+- **The whole arm, the head and the other arm.** The shoulder, upper arm, forearm
+  and hand are kept out of the torso, the head, the hip joints, hips and thighs, and
+  out of the other arm (both arms make way). `Retargeter.settle` does it for a
+  finished pose; `clear_of_body` is kept as its old name.
+- **Steady feet.** Each sole within 10° of level, neither foot more than 15 cm above
+  the other (`FOOT_TILT_MAX_DEG`, `FOOT_LIFT_MAX_M`); the ankle levels first, the
+  leg (never hip yaw) where the ankle is at its limit. The standing moves keep it
+  too.
+- **CLI:** `alchemypose retarget --max-speed 3.0 --stretch local|even --hands
+  inspire|rubber`.
+- **Export:** `clip_time` per frame (the moment of the video shown); metadata
+  `max_speed_rad_s`, `stretch_mode`, `slowest`, `peak_speed_rad_s`, `hands`,
+  `foot_tilt_max_deg`, `foot_lift_max_m`, `unresolved_crossings`,
+  `unresolved_crossing_depth_m`. Files from before 4.3.0 load with `clip_time` =
+  `times`.
+
+### Changed
+
+- `build_reference(slowdown="auto")` now fits the speed limit (`max_speed`, default
+  3.0 rad/s) as well as the motor budget, locally by default (`stretch="local"`).
+  The window's export uses the window's limit.
+- The robot's motion in the window, and the default export, are 2.6–4× longer than
+  the dance on the three clips measured, at 3.0 rad/s.
+- `speed_report` takes `max_speed`; `SpeedReport` gains `allowed` and `max_speed`.
+- `robot.stand`'s moves take `max_speed` and a `settle` function; they are kept
+  within the same limits as the dance and slowed where that needs it.
+- The transport no longer suggests a slower playback rate: the timeline itself is
+  slowed.
+- The CLI's median miss is per clip frame, not per (repeated) robot frame.
+
+### Measured
+
+On three clips, with Unitree's Inspire-hand model in MuJoCo: self-contact from 78
+of 300 frames to 14 of 300 clip steps (reference clip), 352/845 to 53/845 (a dance
+tutorial), 300/1307 to 74/1307; none in the standing moves. Peak joint speed 3.0
+rad/s; soles within 10° (from up to 39°, 27° and 85°); feet lift at most 10.5 cm.
+Median miss per clip frame 2.9, 4.6 and 3.2 cm (from 2.75, 4.53, 3.09). Still open:
+upper arm grazing the chest by about 1 cm, and unresolved crossings — 2, 31 and 11
+steps, up to 10 cm deep for a moment on the tutorial clip.
+
 ## [4.2.0] — 2026-12-08
 
 The G1 starts standing and ends standing, and the robot panel can show what the
@@ -814,7 +880,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...HEAD
+[4.3.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...v4.2.0
 [4.1.2]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...v4.1.2
 [4.1.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...v4.1.1

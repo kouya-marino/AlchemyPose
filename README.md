@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.2.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.3.0-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.2.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.3.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.2.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.3.0`, and the subcommands further down do the same
 work with no window at all.
 
 From source instead, if you have access to the repository:
@@ -253,9 +253,31 @@ the picture holds the clip's first or last frame meanwhile, and the time reads *
 standing up* or *G1 back to standing*. The standing pose is the one
 [mjlab](https://github.com/mujocolab/mjlab) starts every G1 from (`KNEES_BENT_KEYFRAME`:
 knees 0.669 rad, elbows 0.6). Each move follows a minimum-jerk curve, timed so that no
-joint passes half its rated speed, and lasts at least a second — on the reference clip,
-1.5 s in and 1.5 s out with the holds. The moves are in joint space: if the dance starts
+joint passes the speed limit below, and lasts at least a second — on the reference clip,
+1.5 s in and 2.2 s out with the holds. On the way, each frame is kept within the same
+limits as the dance — soles level, arms clear — and slowed where that needs it. The moves are in joint space: if the dance starts
 in a wider stance, the feet slide to it rather than step.
+
+**At the robot's own pace.** A dancer's arm swings at 15–30 rad/s; a G1 run safely
+moves far slower. So the clip is played at the speed the robot could actually keep:
+**Speed limit** above the panel (default 3.0 rad/s, every joint — a conservative
+limit for a real G1, whose motors are rated at 20–37 rad/s — and never more than half a
+motor's rated speed) stretches the clip wherever
+the dancer is faster, and the video slows with it, so what plays side by side is the
+robot's real timing. *slow fast moments* (the default) slows only where needed, easing
+in and out over a quarter-second; *slow whole clip* slows it evenly, which keeps its
+rhythm and can make it many times longer. The time label shows both clocks — the
+clip's and the G1's — and how slowly the clip runs where it is slowed. Set the limit
+to 0 (*motors*) for half of each motor's rated speed only. Changing it re-times the
+motion at once, without retargeting again. On the reference clip, 3.0 rad/s makes the
+10 s dance 26 s (6.7× at its slowest moment); evenly, 67 s.
+
+Slowed down, the robot no longer jumps from one video frame to the next: it passes
+through every pose in between, and a straight line between two poses can take an arm
+through its own body. So steps between frames are split into poses no more than 0.05
+rad apart, each kept clear of the body and the other arm, before the timing. Where no
+smooth way round is found the step stays a straight line, and the export counts it
+(`unresolved_crossings`; 2 on the reference clip, 31 on a 28 s dance tutorial).
 
 Two skeletons can be drawn over the robot, each with its own toggle above the panel.
 **Dancer** (grey) is the 3D skeleton as the camera saw it, at the dancer's own size,
@@ -279,9 +301,14 @@ level, and the hip and knee help when the ankle runs out of roll, so in a wide s
 the robot stands a little narrower rather than on the edge of its foot. (A single
 photograph has no motion to tell a planted foot by, so there the foot keeps the
 model's angle.) The robot's own body is in the way of some of a dancer's moves — its
-chest is 15 cm deep and its arms short — so its forearms and hands are kept out of its
-torso, hips and thighs, a hand by turning its wrist, and an arm joint is held to half
-its motor's rated speed before a last push out of the body, which can exceed it. The torso's facing goes into the pelvis; the
+chest is 15 cm deep and its arms short — so each arm (shoulder, upper arm, forearm and
+hand, as spheres) is kept out of its torso, head, hips and thighs and out of the other
+arm, a hand against the body by turning its wrist, two arms against each other by both.
+The hands are sized as the **Inspire RH56DFQ** many G1s carry (fingers open, fitted to
+the collision meshes of Unitree's own Inspire-hand model: 26 cm from the wrist, thumb
+standing 12 cm off the palm) — far longer than the rubber stub the drawn model ends in;
+`--hands rubber` uses the stub. **The feet** are held steady for a real robot: each
+sole within 10° of level and neither foot more than 15 cm above the other. The torso's facing goes into the pelvis; the
 joint angles are relative to it.
 
 **How well, on the reference dance clip** (300 frames, Linux): the robot's points land
@@ -324,12 +351,20 @@ robot's inwards — a neutral human came out knock-kneed, ankles 0.11 m apart ag
 0.24 m at rest. 4.1.0 starts each limb from a point above the robot's rest knee or
 elbow, and the pinning fell from 85% of frames to the figure above.
 
-**Too fast for the robot?** Every retarget is checked against the URDF's velocity
-limits, and the status bar says if a motion needs more than half of any motor's rated
-speed and how much slower it must play to stay inside that — and the transport's speed
-box drops to the nearest rate that fits. The check measures exactly the trajectory
-that is played, after its light zero-phase smoothing, so a fast moment is never
-averaged away.
+**Too fast for the robot?** Every retarget is checked against the speed limit, and
+the status bar says which joint peaks how fast and how long the clip becomes at the
+robot's pace. The check measures exactly the trajectory that is played, after its
+light zero-phase smoothing, so a fast moment is never averaged away.
+
+**Measured in 4.3.0**, on three clips with Unitree's Inspire-hand model in MuJoCo
+(kinematics; pairs of links two joints apart or fewer, or already touching at the
+standing pose, left out): self-contact fell from 78 of 300 frames to 14 of 300 clip steps on
+the reference clip (4 deeper than 1 cm), from 352 of 845 to 53 of 845 on a dance
+tutorial, and from 300 of 1307 to 74 of 1307 on a third clip. The standing moves touch
+nothing. No joint passes 3.0 rad/s, no sole passes 10°, no foot lifts above 9 cm. What
+is left is mostly the upper arm grazing the chest by about a centimetre, and the
+unresolved crossings above, where an arm goes through the body for a moment — up to
+10 cm on the tutorial clip.
 
 **What it is not.** This is kinematics: joint angles, not torques; nothing here knows
 the robot's mass, balance or contact forces, and nothing connects to a robot. A pose
@@ -344,14 +379,14 @@ BeyondMimic, ASAP or Isaac Lab's tracking tasks).
 
 ```console
 $ alchemypose retarget dance.mp4 --npz dance_g1.npz --csv dance_g1.csv --check
-390 frames at 30 fps · median miss 2.7 cm · peak 43% of left_wrist_pitch_joint speed · slowed 1.00x · root fixed · stands 1.5 s in, 1.5 s out
+893 frames at 30 fps · median miss 2.9 cm · peak 3.0 rad/s (left_wrist_roll_joint) · slowed 2.61x (local, up to 6.7x) · root fixed · stands 1.5 s in, 2.2 s out
 Wrote dance_g1.npz
 Wrote dance_g1.csv
 BeyondMimic: python scripts/csv_to_npz.py --input_file dance_g1.csv --input_fps 30 --output_name dance_g1 --headless
-390 frames played through MuJoCo (kinematics only)
+893 frames played through MuJoCo (kinematics only)
   link positions vs this package's FK: worst 0.001 mm
-  lowest point: -1.0 cm; frames >1 cm under the floor: 0
-  frames with self-contact: 22 (e.g. torso_link / right_shoulder_yaw_link)
+  lowest point: -0.2 cm; frames >1 cm under the floor: 0
+  frames with self-contact: 67 (e.g. right_shoulder_roll_link / torso_link)
   joint samples outside the MJCF's ranges: 0
 ```
 
@@ -362,9 +397,12 @@ screen.
 **The two files.** The `.npz` is the native one, every array named — `joint_names`
 beside `joint_pos`, `quat_order` (`"wxyz"`) beside `root_quat` — with `fps`, `times`,
 `root_pos`, `joint_vel`, `root_lin_vel`, `root_ang_vel`, left/right foot `contacts`, an
-`interpolated` mask, a `standing` mask, the per-frame retarget miss, and a JSON
+`interpolated` mask, a `standing` mask, `clip_time` (the moment of the video each
+frame shows — slower than `times` where the motion was slowed), the per-frame
+retarget miss, and a JSON
 `metadata` record of everything that made it (the pinned URDF and its SHA-256, the root mode, the
-slow-down, the speed budget, units, and which parts are estimates). The `.csv` is
+slow-down, the speed limit, the hands, unresolved crossings, units, and which parts
+are estimates). The `.csv` is
 Unitree's own layout for retargeted G1 motion, which BeyondMimic converts directly: no
 header, 36 columns — root position, root quaternion **x y z w**, then the 29 joints in
 the URDF's order. MuJoCo wants the same 36 numbers with the quaternion **w x y z**;
@@ -378,10 +416,14 @@ and the move are added before the first frame and after the last, and marked `Tr
 `standing` so a trainer can drop them. The clip's own frames are unchanged. Leave them
 out with `--no-stand`.
 
-**Slower, to fit the motors.** `--slow auto` (the default) plays the motion as slowly
-as it takes to keep every joint within `--budget` (default 0.5) of its rated speed,
-and `--slow 1.5` slows it by a set factor. Velocities are differences of the final,
-slowed trajectory, and the reported peak is measured on exactly that.
+**Slower, to fit the robot.** `--slow auto` (the default) slows the motion as in the
+window: no joint faster than `--max-speed` (default 3.0 rad/s; 0 for the motors'
+budget alone) or `--budget` (default 0.5) of its rated speed, only where needed
+(`--stretch local`) or evenly (`--stretch even`); `--slow 1.5` slows it by a set factor
+instead. Velocities are differences of the final, slowed trajectory, and the reported
+peak is measured on exactly that. The window's export uses the window's limit.
+A dance slowed several times over is not a balance-checked motion: that is still the
+trainer's job.
 
 **The root is the estimate.** One camera gives joint angles well and the body's place
 in the world badly. The pelvis height puts the lowest sole corner on the floor; its
@@ -677,12 +719,12 @@ QT_QPA_PLATFORM=offscreen pytest tests/gui -m gui
 pytest tests/integration -m models    # skipped unless weights are cached
 ```
 
-At the time of writing that is 744 tests. On a machine with the weights cached they
+At the time of writing that is 754 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-742 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
+752 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights the same Linux run reports 729 passed and 15 skipped (the extra two parse the
+weights the same Linux run reports 739 passed and 15 skipped (the extra two parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
 their own clips with PyAV (a `dev` dependency) and never touch a file on disk beyond
