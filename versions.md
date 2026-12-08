@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.3.1 — feet judged at the dancer's size in the moment · 4.3.1 · 2026-12-08
+
+Whether a foot is planted is now judged against how big the dancer is on screen at
+that moment, not across the whole clip, so walking towards or away from the camera
+no longer makes feet look slower or faster than they are.
+
 ### v4.3.0 — at the robot's pace, clear of itself, on steady feet · 4.3.0 · 2026-12-08
 
 A speed limit for every joint (3.0 rad/s by default) decides how long a clip

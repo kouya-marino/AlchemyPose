@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.3.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.3.1-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.3.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.3.1 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.3.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.3.1`, and the subcommands further down do the same
 work with no window at all.
 
 From source instead, if you have access to the repository:
@@ -296,8 +296,9 @@ hips and shoulders, and the robot's knees, ankles, feet, shoulders, elbows, wris
 hands are solved onto those targets inside its joint limits. Rigid end segments are
 matched as frames — the torso by its up and across axes, each foot by its heel-to-toe
 line and the two edges of its sole, hung from the robot's own ankle so they set its
-angle and nothing else. A foot that is still in the video is planted: its sole is held
-level, and the hip and knee help when the ankle runs out of roll, so in a wide stance
+angle and nothing else. A foot that is still in the video is planted — still measured
+in the dancer's torso lengths at that moment, so a dancer walking towards or away from
+the camera is judged the same near and far: its sole is held level, and the hip and knee help when the ankle runs out of roll, so in a wide stance
 the robot stands a little narrower rather than on the edge of its foot. (A single
 photograph has no motion to tell a planted foot by, so there the foot keeps the
 model's angle.) The robot's own body is in the way of some of a dancer's moves — its
@@ -726,12 +727,12 @@ QT_QPA_PLATFORM=offscreen pytest tests/gui -m gui
 pytest tests/integration -m models    # skipped unless weights are cached
 ```
 
-At the time of writing that is 759 tests. On a machine with the weights cached they
+At the time of writing that is 760 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-757 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
+758 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights the same Linux run reports 744 passed and 15 skipped (the extra two parse the
+weights the same Linux run reports 745 passed and 15 skipped (the extra two parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
 their own clips with PyAV (a `dev` dependency) and never touch a file on disk beyond
