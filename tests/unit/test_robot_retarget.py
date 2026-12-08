@@ -407,6 +407,25 @@ def test_a_still_foot_is_planted_and_a_stepping_foot_is_not() -> None:
     assert np.all(plant[:, 1] == 0.0)
 
 
+def test_a_dancer_walking_away_is_planted_by_their_size_in_that_moment() -> None:
+    """Twice as far, half the size on screen: a foot stepping at one speed must not read as slowing to a stop."""
+    count = 60
+    times = np.arange(count) / 30.0
+    people = []
+    for i in range(count):
+        size = 1.0 - 0.5 * i / (count - 1)            # 200 px torso shrinking to 100 px
+        person = _person(np.array([[0.0, 0.0], [0.0, 0.0]]))
+        person.keypoints[:] = (person.keypoints - 540.0) * size + 540.0
+        # The right foot steps at 1.2 torso lengths a second (moving), the left stands still.
+        person.keypoints[[rt.L_HEEL, rt.L_BIG_TOE, rt.L_SMALL_TOE]] = (540.0, 900.0)
+        x = 540.0 + sum(1.2 * 200.0 * (1.0 - 0.5 * k / (count - 1)) / 30.0 for k in range(i))
+        person.keypoints[[rt.R_HEEL, rt.R_BIG_TOE, rt.R_SMALL_TOE]] = (x, 900.0)
+        people.append(person)
+    plant = rt.foot_plant(people, times)
+    assert np.all(plant[5:-5, 1] == 0.0), "a stepping foot far away is still stepping"
+    assert np.all(plant[:, 0] == 1.0)
+
+
 def test_an_unseen_foot_or_absent_person_is_not_planted() -> None:
     times = np.arange(4) / 30.0
     people: list[PersonPose | None] = [_person(np.array([[500.0, 1100.0], [580.0, 1100.0]])) for _ in range(4)]

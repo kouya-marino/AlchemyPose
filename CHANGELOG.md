@@ -9,6 +9,26 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.3.1] — 2026-12-08
+
+### Fixed
+
+- **A dancer's distance from the camera no longer changes which feet count as
+  planted.** `foot_plant` measured a foot's speed on screen in the clip's *median*
+  torso length, so a dancer far from the camera — small on screen — had feet that
+  read slower than they were, and a stepping foot could be taken as planted (held
+  flat and still); near the camera, the opposite. It now uses the dancer's torso
+  length at that moment, averaged over a quarter second either side
+  (`PLANT_SCALE_S`). The robot's limbs were never affected: they take only the
+  dancer's directions, laid on the G1's own fixed lengths.
+
+### Measured
+
+On the three clips, where the dancer's size on screen varies ±7–23%: planting
+changes on 8 of 300 frames of the reference clip and none of the others; frames
+touching 14 → 11 of 300 on the reference clip, 51 of 845 and 74 → 71 of 1307 on the
+others; speed, soles and feet unchanged (3.0 rad/s, ≤ 9.6°, ≤ 10.5 cm).
+
 ## [4.3.0] — 2026-12-08
 
 The G1 now moves at a speed a real robot could keep, and the clip slows to match;
@@ -883,7 +903,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...HEAD
+[4.3.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...v4.2.0
 [4.1.2]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...v4.1.2
