@@ -1275,23 +1275,43 @@ def settle_along(settle: Callable[[F64], F64], frames: F64, rate: float, ends_fi
 
 # ------------------------------------------------------------- planted feet
 
+#: Seconds either side over which a person's on-screen torso length is
+#: averaged to measure foot speed in (see ``foot_plant``).
+PLANT_SCALE_S = 0.25
+
+
 def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
     """``(T, 2)`` how planted each foot (left, right) is per frame, 0 to 1, from its 2D speed.
 
     A foot's speed is that of the mean of its heel and two toes in the image,
-    in the person's median torso lengths (hip midpoint to shoulder midpoint)
-    per second. Frames without the person, or with the foot unseen, are 0.
+    in torso lengths (hip midpoint to shoulder midpoint) per second — the
+    person's torso *in that moment*, averaged over ``PLANT_SCALE_S`` either
+    side, not over the whole clip: a dancer twice as far from the camera is
+    half the size on screen, and measured in the clip's median torso their
+    feet read half as fast, still while they step. Frames without the person,
+    or with the foot unseen, are 0.
     """
     count = len(people)
     plant = np.zeros((count, 2))
-    torso = [
+    torso = np.array([
         float(np.linalg.norm((p.keypoints[L_SHOULDER] + p.keypoints[R_SHOULDER]) / 2
                              - (p.keypoints[L_HIP] + p.keypoints[R_HIP]) / 2))
-        for p in people if p is not None
-    ]
-    if count < 2 or not torso or np.median(torso) < 1.0:
+        if p is not None else np.nan
+        for p in people
+    ])
+    seen_torso = np.isfinite(torso)
+    if count < 2 or not seen_torso.any() or np.median(torso[seen_torso]) < 1.0:
         return plant
-    scale = float(np.median(torso))
+    # Per frame, a moving average of the frames where the person is seen.
+    fps = (count - 1) / max(float(times[-1] - times[0]), 1e-9)
+    radius = max(1, int(round(PLANT_SCALE_S * fps)))
+    sums = np.concatenate([[0.0], np.cumsum(np.where(seen_torso, torso, 0.0))])
+    counts = np.concatenate([[0.0], np.cumsum(seen_torso.astype(np.float64))])
+    lo = np.clip(np.arange(count) - radius, 0, count)
+    hi = np.clip(np.arange(count) + radius + 1, 0, count)
+    total, weight = sums[hi] - sums[lo], counts[hi] - counts[lo]
+    scale = np.where(weight > 0, total / np.maximum(weight, 1e-9), np.median(torso[seen_torso]))
+    scale = np.maximum(scale, 1.0)
     for side, parts in enumerate(((L_HEEL, L_BIG_TOE, L_SMALL_TOE), (R_HEEL, R_BIG_TOE, R_SMALL_TOE))):
         index = list(parts)
         seen = np.array([p is not None and bool(np.all(p.scores[index] >= MIN_SCORE)) for p in people])
