@@ -9,6 +9,57 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.2.0] — 2026-12-08
+
+The G1 starts standing and ends standing, and the robot panel can show what the
+robot was asked to do beside what the dancer did.
+
+### Added
+
+- **A stand-up into the clip and a return out of it.** Before the first frame the
+  G1 holds mjlab's standing pose (`KNEES_BENT_KEYFRAME`, the pose mjlab starts
+  every G1 from) for 0.5 s and moves into the dancer's first pose; after the last
+  frame it moves back and holds again. Each move follows a minimum-jerk curve
+  (still at both ends), timed so no joint passes half its rated speed — the
+  dance's own budget — and lasts at least 1 s. In the window the timeline grows
+  by those moves and the picture holds the first or last frame; the time label
+  says *G1 standing up* / *G1 back to standing*. Frames before the person is
+  first seen hold the first solved pose instead of the all-zero one. New module
+  `robot.stand`.
+- **The same in the export.** `build_reference(stand=True)` (and `alchemypose
+  retarget`, unless `--no-stand`) adds the moves to the reference, marks them in
+  a new `standing` array in the `.npz`, and records the pose, its source and the
+  lead-in/out lengths in `metadata`. The clip's frames are unchanged. Files
+  written before 4.2.0 read with no standing frames. The window's export writes
+  the dance as retargeted, with the export's own stand-up, never the display copy.
+- **Dancer and target skeletons over the robot.** Two toggles above the robot
+  panel: the dancer's 3D skeleton as seen (grey, at their own size, hips on the
+  robot's) and the targets the solve aimed each robot point at (orange — the
+  dancer's directions on the G1's limb lengths). A robot limb off its orange line
+  could not get there. `RobotMotion` gains `targets` and `human`, recorded per
+  frame by `Retargeter.retarget` and carried through smoothing, retiming and
+  trimming.
+
+### Measured on the reference clip
+
+- Moves: 1.5 s in and 1.5 s out (0.5 s hold + the 1 s minimum: the G1's motors
+  are fast enough that no move needed longer). No self-contact during them; the
+  joint change where a move meets the clip is at most 0.03 rad per frame against
+  a median 0.1 within the dance.
+- The clip itself is as in 4.1.2: median miss 2.7 cm, peak 43% of motor speed,
+  22 frames of upper-arm-at-shoulder contact in MuJoCo, 0 range violations.
+
+### Known limits
+
+- The moves are kinematic and in joint space. When the dance starts or ends in a
+  stance wider than standing, the feet slide to it (up to 9 cm on the reference
+  clip's return) rather than step.
+- The target skeleton is what the solve aimed at before the trajectory was
+  smoothed and pushed clear of the body, so a small gap between the orange line
+  and the robot can be the smoothing, not a miss.
+- The dancer skeleton is drawn at the dancer's size, so a taller dancer's feet
+  sit below the floor.
+
 ## [4.1.2] — 2026-11-30
 
 The G1's arm no longer goes through its own body. Reported on the reference
@@ -763,7 +814,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...v4.2.0
 [4.1.2]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.1...v4.1.2
 [4.1.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.0.0...v4.1.0

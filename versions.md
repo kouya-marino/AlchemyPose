@@ -19,6 +19,14 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.2.0 — standing at both ends, and the target beside the dancer · 4.2.0 · 2026-12-08
+
+The G1 now stands up into a clip and returns to standing after it — mjlab's
+standing pose, minimum-jerk moves inside the speed budget — in the window and in
+the training reference, where the added frames are marked. And the robot panel
+draws two skeletons over the robot: the dancer as seen, and the targets the
+solver aimed at, so a limb that could not follow is visible as a gap.
+
 ### v4.1.2 — the arms stay out of the body · 4.1.2 · 2026-11-30
 
 The G1's arm went through its own chest when the dancer swung an arm across
