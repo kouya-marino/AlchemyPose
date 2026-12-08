@@ -21,11 +21,12 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from alchemypose.gui import theme
 from alchemypose.gui.view3d.widget import gl_unavailable_reason
+from alchemypose.robot.timing import DEFAULT_MAX_SPEED
 from alchemypose.robot.urdf import Robot
 
 F64 = NDArray[np.float64]
@@ -140,6 +141,9 @@ def link_transforms(robot: Robot, q: F64, rotation: F64, height: float) -> dict[
 class RobotView(QWidget):
     """Shows one robot. Orbit with the left button, pan with the middle, zoom with the wheel."""
 
+    #: ``(max speed in rad/s or None for the motors' budget alone, "local" | "even")``.
+    timing_changed = Signal(object, str)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
@@ -160,6 +164,27 @@ class RobotView(QWidget):
             colour = ",".join(str(round(c * 255)) for c in rgba[:3])
             box.setStyleSheet(f"QCheckBox {{ color: rgb({colour}); }}")
             box.toggled.connect(self._redraw_overlay)
+        self.speed_box = QDoubleSpinBox()
+        self.speed_box.setRange(0.0, 20.0)
+        self.speed_box.setSingleStep(0.5)
+        self.speed_box.setDecimals(1)
+        self.speed_box.setSuffix(" rad/s")
+        self.speed_box.setSpecialValueText("motors")
+        self.speed_box.setValue(DEFAULT_MAX_SPEED)
+        self.speed_box.setToolTip(
+            "The G1's speed limit, every joint. Where the dancer moves faster, the clip is slowed so the robot\n"
+            "can follow, and the video with it: what you see is the pace the robot could keep.\n"
+            "'motors' (0): only half of each motor's rated speed."
+        )
+        self.stretch_box = QComboBox()
+        self.stretch_box.addItem("where fast", "local")
+        self.stretch_box.addItem("whole clip", "even")
+        self.stretch_box.setToolTip(
+            "Slow the clip only where the robot cannot keep up (where fast), or all of it evenly (whole clip:\n"
+            "keeps its rhythm, runs longer)"
+        )
+        self.speed_box.valueChanged.connect(self._emit_timing)
+        self.stretch_box.currentIndexChanged.connect(self._emit_timing)
         self.robot: Robot | None = None
         self.last_pose: tuple[F64, F64, float] | None = None
         self.unavailable_reason = gl_unavailable_reason()
@@ -170,6 +195,19 @@ class RobotView(QWidget):
         self._layout.addWidget(self._label)
         if self.unavailable_reason is None:
             self._build_gl()
+
+    @property
+    def max_speed(self) -> float | None:
+        """The speed limit chosen, rad/s; ``None`` for the motors' budget alone."""
+        value = float(self.speed_box.value())
+        return None if value <= 0.0 else value
+
+    @property
+    def stretch(self) -> str:
+        return str(self.stretch_box.currentData())
+
+    def _emit_timing(self, *_args: object) -> None:
+        self.timing_changed.emit(self.max_speed, self.stretch)
 
     @property
     def available(self) -> bool:
@@ -200,6 +238,11 @@ class RobotView(QWidget):
         bar.addWidget(self.human_box)
         bar.addWidget(self.target_box)
         bar.addStretch(1)
+        limit = QLabel("Speed")
+        limit.setStyleSheet(f"color: {theme.TEXT_DIM};")
+        bar.addWidget(limit)
+        bar.addWidget(self.speed_box)
+        bar.addWidget(self.stretch_box)
         self._layout.addLayout(bar)
         self._layout.addWidget(view)
 

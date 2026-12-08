@@ -40,8 +40,16 @@ import numpy as np
 from numpy.typing import NDArray
 
 from alchemypose import __version__
-from alchemypose.robot.retarget import TRAJECTORY_SIGMA_FRAMES, Retargeter, RobotMotion, speed_report
+from alchemypose.robot.retarget import (
+    FOOT_LIFT_MAX_M,
+    FOOT_TILT_MAX_DEG,
+    TRAJECTORY_SIGMA_FRAMES,
+    Retargeter,
+    RobotMotion,
+    speed_report,
+)
 from alchemypose.robot.stand import HOLD_S, STAND_SOURCE, lead_in, lead_out, stand_q
+from alchemypose.robot.timing import DEFAULT_MAX_SPEED, Stretch, clip_frames, fit_speed, speed_caps, stretch_motion
 
 F64 = NDArray[np.float64]
 RootMode = Literal["fixed", "planted"]
@@ -78,6 +86,9 @@ class ReferenceMotion:
     metadata: dict[str, Any] = field(default_factory=dict)
     #: (T,) frames added before and after the clip to stand up into it and return.
     standing: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    #: (T,) seconds: the moment of the source clip each frame shows. Where the
+    #: motion was stretched to the robot's speed, it runs slower than ``times``.
+    clip_time: F64 = field(default_factory=lambda: np.zeros(0))
 
     @property
     def frames(self) -> int:
@@ -127,6 +138,7 @@ def _trim_and_fill(motion: RobotMotion) -> tuple[RobotMotion, NDArray[np.bool_]]
         valid=ok, error=motion.error[keep], extras=dict(motion.extras),
         targets=None if motion.targets is None else motion.targets[keep],
         human=None if motion.human is None else motion.human[keep],
+        clip_time=None if motion.clip_time is None else motion.clip_time[keep],
     )
     return trimmed, ~ok
 
@@ -155,45 +167,63 @@ def build_reference(
     root: RootMode = "planted",
     slowdown: float | Literal["auto"] = 1.0,
     budget: float = 0.5,
+    max_speed: float | None = DEFAULT_MAX_SPEED,
+    stretch: Stretch = "local",
     source: str = "",
     stand: bool = True,
 ) -> ReferenceMotion:
     """Turn a retargeted clip into a training reference.
 
-    ``slowdown`` plays the motion that many times slower; ``"auto"`` picks the
-    smallest one that keeps every joint within ``budget`` of its rated speed.
-    ``stand`` adds a lead-in from the standing pose and a lead-out back to it
-    (see ``robot.stand``), marked in ``ReferenceMotion.standing``.
+    ``slowdown`` plays the motion that many times slower. ``"auto"`` stretches
+    it until every joint stays within its allowed speed — ``budget`` of its
+    rated speed and at most ``max_speed`` rad/s (``None``: the budget alone) —
+    where it is too fast (``stretch="local"``) or evenly (``"even"``); see
+    ``robot.timing``. ``stand`` adds a lead-in from the standing pose and a
+    lead-out back to it (see ``robot.stand``), marked in
+    ``ReferenceMotion.standing``, its soles levelled by ``Retargeter.settle``.
     """
     trimmed, interpolated = _trim_and_fill(motion)
-    yaw = np.unwrap(np.array([_heading(r) for r in trimmed.root_rotation]))
+    clip0 = trimmed.clip_time if trimmed.clip_time is not None else trimmed.times
     height = _lowpass(trimmed.root_height.astype(np.float64), TRAJECTORY_SIGMA_FRAMES)
-
     limits = np.array([j.velocity for j in retargeter.robot.actuated])
-    factor = speed_report(trimmed, limits, budget).slowdown if slowdown == "auto" else float(slowdown)
-    factor = max(1.0, factor)
-
-    t = trimmed.times - trimmed.times[0]
+    caps = speed_caps(limits, max_speed, budget)
+    # Frames filled between sightings are timed and settled like the rest;
+    # which they were is read back through the clip time.
+    base = replace(trimmed, valid=np.ones(len(trimmed.q), dtype=bool), root_height=height,
+                   times=trimmed.times - trimmed.times[0], clip_time=np.asarray(clip0, dtype=np.float64).copy())
     fps = trimmed.fps
-    if factor > 1.0 + 1e-9:
-        new_t = np.arange(0.0, t[-1] * factor + 1e-9, 1.0 / fps)
-        src = new_t / factor
-        q = np.stack([np.interp(src, t, trimmed.q[:, j]) for j in range(trimmed.q.shape[1])], axis=1)
-        yaw = np.interp(src, t, yaw)
-        height = np.interp(src, t, height)
-        nearest = np.clip(np.round(src * fps).astype(int), 0, len(t) - 1)
-        interpolated = interpolated[nearest]
-        error = trimmed.error[nearest]
-        t = new_t
+    crossings, crossing_depth = 0, 0.0
+    if slowdown == "auto":
+        # Slowed, the robot performs every pose between two clip frames: make
+        # those feasible first, then time them (see ``Retargeter.dense_path``).
+        dense = retargeter.dense_path(base)
+        crossings = int(dense.extras["crossings"])  # type: ignore[call-overload]
+        crossing_depth = float(dense.extras["crossing_depth_m"])  # type: ignore[arg-type]
+        timed = fit_speed(dense, caps, stretch, fps=fps)
     else:
-        q, error = trimmed.q, trimmed.error
+        factor = max(1.0, float(slowdown))
+        stretch = "even"
+        timed = base
+        if factor > 1.0 + 1e-9 and len(base.q) > 1:
+            timed = stretch_motion(base, np.full(len(base.q) - 1, factor))
+    stretched = len(timed.q) != len(base.q) or not np.array_equal(timed.q, base.q)
+    q, t = timed.q, timed.times - timed.times[0]
+    clip = timed.clip_time if timed.clip_time is not None else t
+    shown = clip_frames(clip, clip0)
+    interpolated, error = interpolated[shown], trimmed.error[shown]
+    yaw = np.unwrap(np.array([_heading(r) for r in timed.root_rotation]))
+    if stretched:
+        height = _lowpass(np.array([retargeter.sole_height(x, np.eye(3)) for x in q]), TRAJECTORY_SIGMA_FRAMES)
+    span = float(base.times[-1]) if len(base.times) > 1 else 0.0
+    factor = float(t[-1]) / span if span > 0 else 1.0
+    slowest = float(timed.extras.get("slowest", factor))  # type: ignore[arg-type]
 
     standing = np.zeros(len(t), dtype=bool)
     lead = tail = 0
     if stand and len(t) > 1:
         pose = stand_q(list(trimmed.joint_names))
-        before = lead_in(pose, q[0], limits, fps, budget)
-        after = lead_out(q[-1], pose, limits, fps, budget)
+        before = lead_in(pose, q[0], limits, fps, budget, max_speed, retargeter.settle)
+        after = lead_out(q[-1], pose, limits, fps, budget, max_speed, retargeter.settle)
         lead, tail = len(before), len(after)
         upright = np.eye(3)
         q = np.vstack([before, q, after])
@@ -205,6 +235,7 @@ def build_reference(
         interpolated = np.concatenate([np.zeros(lead, bool), interpolated, np.zeros(tail, bool)])
         error = np.concatenate([np.full(lead, np.nan), error, np.full(tail, np.nan)])
         standing = np.concatenate([np.ones(lead, bool), standing, np.ones(tail, bool)])
+        clip = np.concatenate([np.full(lead, clip[0]), clip, np.full(tail, clip[-1])])
         t = np.arange(len(q)) / fps
 
     count = len(t)
@@ -241,7 +272,7 @@ def build_reference(
         joint_names=list(trimmed.joint_names), times=t, q=q, root_rotation=np.tile(np.eye(3), (count, 1, 1)),
         root_height=height, valid=~interpolated, error=error, camera_to_world=trimmed.camera_to_world,
     )
-    report = speed_report(exported, limits, budget)
+    report = speed_report(exported, limits, budget, max_speed)
     metadata = {
         "generator": f"alchemypose {__version__}",
         "kind": "kinematic reference motion — for training and simulation, never for direct playback on hardware",
@@ -259,9 +290,18 @@ def build_reference(
         ),
         "root_mode": root,
         "slowdown": factor,
+        "stretch_mode": stretch,
+        "slowest": slowest,
         "speed_budget": budget,
+        "max_speed_rad_s": max_speed,
         "peak_speed_fraction": report.worst_fraction,
         "peak_speed_joint": report.worst_joint,
+        "peak_speed_rad_s": float(report.peak_velocity.max()),
+        "hands": retargeter.hands,
+        "unresolved_crossings": crossings,
+        "unresolved_crossing_depth_m": crossing_depth,
+        "foot_tilt_max_deg": FOOT_TILT_MAX_DEG,
+        "foot_lift_max_m": FOOT_LIFT_MAX_M,
         "trajectory_sigma_frames": TRAJECTORY_SIGMA_FRAMES,
         "track_id": motion.track_id,
         "source": source,
@@ -276,6 +316,7 @@ def build_reference(
         joint_names=list(trimmed.joint_names), fps=fps, times=t, root_pos=root_pos, root_quat=_yaw_quat(yaw),
         joint_pos=q, joint_vel=joint_vel, root_lin_vel=root_lin_vel, root_ang_vel=root_ang_vel,
         contacts=contacts, interpolated=interpolated, error=error, metadata=metadata, standing=standing,
+        clip_time=np.asarray(clip, dtype=np.float64) - float(clip[0]) if len(clip) else np.zeros(0),
     )
 
 
@@ -301,6 +342,7 @@ def save_npz(reference: ReferenceMotion, path: Path) -> None:
         interpolated=reference.interpolated,
         error=reference.error,
         standing=reference.standing,
+        clip_time=reference.clip_time,
         metadata=np.array(json.dumps(reference.metadata, ensure_ascii=False)),
     )
 
@@ -317,6 +359,8 @@ def load_npz(path: Path) -> ReferenceMotion:
             metadata=json.loads(str(data["metadata"])),
             # Files from before 4.2.0 have no standing frames.
             standing=data["standing"] if "standing" in data else np.zeros(len(data["times"]), dtype=bool),
+            # Files from before 4.3.0 were never stretched: clip time is time.
+            clip_time=data["clip_time"] if "clip_time" in data else np.array(data["times"]),
         )
 
 
@@ -344,7 +388,7 @@ def from_unitree_rows(rows: F64, joint_names: list[str], fps: float = 30.0) -> R
         root_quat=np.column_stack([w, x, y, z]), joint_pos=rows[:, 7:], joint_vel=np.zeros((count, len(joint_names))),
         root_lin_vel=zeros3, root_ang_vel=zeros3, contacts=np.zeros((count, 2), dtype=bool),
         interpolated=np.zeros(count, dtype=bool), error=np.full(count, np.nan), metadata={"source": "unitree rows"},
-        standing=np.zeros(count, dtype=bool),
+        standing=np.zeros(count, dtype=bool), clip_time=np.arange(count) / fps,
     )
 
 

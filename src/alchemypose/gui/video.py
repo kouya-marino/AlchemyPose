@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from alchemypose.core.schema import PoseFrame, PoseResult
@@ -93,12 +94,11 @@ class VideoController(QObject):
         self._smoothed: tuple[PoseFrame, ...] | None = None
         self._smoothing = True
         self._tracks = 0
-        #: The playhead, on a timeline that may run ``_lead`` positions before
-        #: the clip's first frame and ``_tail`` after its last (the G1 standing
-        #: up into the clip and back); those show the first or last frame.
+        #: The playhead, on a timeline that may be the robot's rather than the
+        #: clip's (``set_timeline``): ``_map[position]`` is the clip frame shown
+        #: there, or ``None`` when position and frame are the same.
         self._index = 0
-        self._lead = 0
-        self._tail = 0
+        self._map: np.ndarray | None = None
         self._generation = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -148,28 +148,54 @@ class VideoController(QObject):
 
     @property
     def index(self) -> int:
-        """The playhead on the timeline (see ``set_padding``)."""
+        """The playhead on the timeline (see ``set_timeline``)."""
         return self._index
 
     @property
     def length(self) -> int:
-        """Positions on the timeline: the clip's frames plus any padding."""
+        """Positions on the timeline: the clip's frames, or the robot's."""
         info = self.info
-        return 0 if info is None else self._lead + info.frame_count + self._tail
+        if info is None:
+            return 0
+        return info.frame_count if self._map is None else len(self._map)
+
+    def _frame_at(self, index: int) -> int:
+        info = self.info
+        last = 0 if info is None else max(0, info.frame_count - 1)
+        if self._map is not None and len(self._map):
+            index = int(self._map[max(0, min(index, len(self._map) - 1))])
+        return max(0, min(index, last))
 
     @property
     def frame_index(self) -> int:
         """The clip frame on screen."""
-        info = self.info
-        last = 0 if info is None else max(0, info.frame_count - 1)
-        return max(0, min(self._index - self._lead, last))
+        return self._frame_at(self._index)
+
+    def set_timeline(self, frames: Sequence[int] | np.ndarray | None) -> None:
+        """Play a timeline whose position ``k`` shows clip frame ``frames[k]`` (``None``: the clip's own).
+
+        The G1's timeline: the clip slowed where the robot needs longer than
+        the dancer took, and its first and last frames held while the robot
+        stands up into it and back. The frame on screen stays on screen.
+        """
+        frame = self.frame_index
+        self._map = None if frames is None else np.asarray(frames, dtype=np.int64)
+        if self._map is None or not len(self._map):
+            self._map = None
+            self._index = frame
+        else:
+            self._index = min(int(np.searchsorted(self._map, frame)), len(self._map) - 1)
+        self._clock = (time.monotonic(), self._index)
 
     def set_padding(self, lead: int, tail: int) -> None:
         """Lengthen the timeline by ``lead`` positions before the clip and ``tail`` after; the frame stays put."""
-        frame = self.frame_index
-        self._lead, self._tail = max(0, lead), max(0, tail)
-        self._index = frame + self._lead
-        self._clock = (time.monotonic(), self._index)
+        info = self.info
+        if info is None:
+            return
+        count = info.frame_count
+        lead, tail = max(0, lead), max(0, tail)
+        frames = np.concatenate([np.zeros(lead, np.int64), np.arange(count), np.full(tail, max(0, count - 1))])
+        self.set_timeline(None if lead == tail == 0 else frames)
 
     @property
     def analysing(self) -> bool:
@@ -188,7 +214,8 @@ class VideoController(QObject):
         self._reader, self._path = reader, path
         self._generation += 1
         self._partial, self._result, self._smoothed, self._tracks = {}, None, None, 0
-        self._index = self._lead = self._tail = 0
+        self._index = 0
+        self._map = None
         self._stop = threading.Event()
         generation, stop = self._generation, self._stop
 
@@ -289,7 +316,7 @@ class VideoController(QObject):
         if self._reader is None:
             return
         index = max(0, min(index, max(0, self.length - 1)))
-        frame = max(0, min(index - self._lead, self._reader.info.frame_count - 1))
+        frame = self._frame_at(index)
         try:
             bgr = self._reader.read(frame)
         except Exception as exc:  # noqa: BLE001 - a bad frame stops playback, not the app

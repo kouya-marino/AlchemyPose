@@ -207,29 +207,63 @@ MAX_STEP = 0.25
 #: elbow sank 10 cm in.
 BODY_SHAPES: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], float], ...] = (
     ("torso_link", (-0.067, -0.100, -0.009), (0.084, 0.100, 0.300), 0.03),
+    # The head, fixed to the torso, from its mesh's extents in the torso frame:
+    # an Inspire thumb reached 6 cm into it on a dance tutorial clip.
+    ("torso_link", (-0.062, -0.078, 0.281), (0.078, 0.078, 0.487), 0.06),
     ("pelvis", (-0.058, -0.068, -0.152), (0.061, 0.068, -0.028), 0.02),
     *(
         shape
-        for side in ("left", "right")
+        for side, lo_y, hi_y in (("left", 0.0, 0.099), ("right", -0.099, 0.0))
         for shape in (
+            # The hip joint's housing, beside the pelvis, from its mesh: a hand
+            # hanging by the hip went 7.8 cm into it on the reference clip.
+            (f"{side}_hip_pitch_link", (-0.042, lo_y, -0.080), (0.040, hi_y, 0.037), 0.02),
             (f"{side}_hip_roll_link", (-0.026, -0.049, -0.124), (0.080, 0.049, 0.046), 0.02),
             (f"{side}_hip_yaw_link", (-0.127, -0.045, -0.226), (0.052, 0.045, 0.0), 0.03),
             (f"{side}_knee_link", (-0.040, -0.036, -0.315), (0.064, 0.036, 0.040), 0.02),
         )
     ),
 )
-#: Each forearm and hand as spheres (link suffix, centre in that link's frame,
-#: radius), from the elbow out: the forearm reached the torso first on the
-#: reference clip, the hand the hips. The hand's centres sit 1.2 cm towards the
-#: palm, mirrored for the right hand (the sign below is the left's).
-ARM_SPHERES: tuple[tuple[str, tuple[float, float, float], float], ...] = (
-    ("elbow_link", (0.0, 0.0, 0.0), 0.03),
-    ("elbow_link", (0.07, 0.0, 0.0), 0.03),
-    ("wrist_roll_link", (0.03, 0.0, 0.0), 0.03),
-    ("wrist_yaw_link", (0.01, 0.0, 0.0), 0.03),
-    ("rubber_hand", (0.035, -0.012, 0.01), 0.035),
-    ("rubber_hand", (0.095, -0.012, 0.01), 0.035),
+#: Each arm as spheres (link suffix, centre in that link's frame, radius,
+#: part), shoulder to wrist; the hand's spheres are in ``HAND_SPHERES``. The
+#: sign of each y is the left arm's; the right arm's is mirrored. The upper
+#: arm's sphere sits below the shoulder joint, where its link pressed into the
+#: torso's side up to 3 cm in MuJoCo when an arm swept across the chest; the
+#: forearm reached the torso first on the reference clip.
+ARM_SPHERES: tuple[tuple[str, tuple[float, float, float], float, str], ...] = (
+    # The shoulder itself (the collision cylinders of the pitch and roll
+    # links), against the other arm only: it is fixed beside the torso. A
+    # hand reaching across to the other shoulder put its thumb 2.8 cm in.
+    ("shoulder_pitch_link", (0.0, 0.04, -0.01), 0.035, "shoulder"),
+    ("shoulder_roll_link", (-0.004, 0.006, -0.053), 0.033, "shoulder"),
+    ("shoulder_yaw_link", (0.0, 0.0, -0.035), 0.03, "upper"),
+    ("elbow_link", (0.0, 0.0, 0.0), 0.03, "fore"),
+    ("elbow_link", (0.07, 0.0, 0.0), 0.03, "fore"),
+    ("wrist_roll_link", (0.03, 0.0, 0.0), 0.03, "fore"),
+    ("wrist_yaw_link", (0.01, 0.0, 0.0), 0.03, "fore"),
 )
+#: The hand on the end of each arm, as spheres (link suffix, centre, radius).
+#: ``"inspire"`` is the Inspire RH56DFQ that many G1s carry, fingers open,
+#: fitted to the collision meshes of Unitree's
+#: ``g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf`` (``unitree_ros`` at the
+#: same commit as the model, BSD-3-Clause): a palm 14 cm long, 8 cm across and
+#: 5 cm thick from 4 cm past the wrist-yaw joint, fingers to 26 cm, and the
+#: thumb standing 12 cm off the palm. ``"rubber"`` is the stub hand the drawn
+#: model ends in.
+HAND_SPHERES: dict[str, tuple[tuple[str, tuple[float, float, float], float], ...]] = {
+    "inspire": (
+        *(("wrist_yaw_link", (x, 0.0, z), 0.028) for x in (0.065, 0.11, 0.155) for z in (-0.016, 0.012)),
+        *(("wrist_yaw_link", (x, 0.0, z), 0.024) for x in (0.195, 0.235) for z in (-0.018, 0.012)),
+        ("wrist_yaw_link", (0.105, -0.02, 0.04), 0.02),
+        ("wrist_yaw_link", (0.13, -0.025, 0.07), 0.02),
+        ("wrist_yaw_link", (0.155, -0.03, 0.10), 0.02),
+    ),
+    "rubber": (
+        ("rubber_hand", (0.035, -0.012, 0.01), 0.035),
+        ("rubber_hand", (0.095, -0.012, 0.01), 0.035),
+    ),
+}
+HANDS = tuple(HAND_SPHERES)
 #: An arm sphere this close to the body (metres) is pushed away, in proportion
 #: to how far inside this distance it is, so the push fades in before contact
 #: rather than switching on at it.
@@ -239,6 +273,34 @@ CLEARANCE_M = 0.015
 KEEP_OUT_WEIGHT = 50.0
 #: The most iterations a frame may take while an arm is still inside the body.
 KEEP_OUT_ITERATIONS = 40
+#: How far each sole may tilt from level, and how far one foot may lift
+#: above the other: a real G1 stands badly on a foot on its edge. A sole is
+#: pushed back from ``FOOT_TILT_PUSH_DEG`` so that it stops before
+#: ``FOOT_TILT_MAX_DEG``; a foot from ``FOOT_LIFT_PUSH_M``. On three dance clips
+#: soles tilted up to 39, 27 and 85 degrees before this; feet lifted at most
+#: 10 cm.
+FOOT_TILT_MAX_DEG = 10.0
+FOOT_TILT_PUSH_DEG = 8.0
+FOOT_LIFT_MAX_M = 0.15
+FOOT_LIFT_PUSH_M = 0.14
+#: A sole's tilt counts in the solve as the movement of a point this far from
+#: the ankle, so that its weight compares with the arms' keep-out in metres.
+FOOT_LEVER_M = 0.1
+#: ``Retargeter.settle`` brings a sole this far inside ``FOOT_TILT_MAX_DEG``.
+FOOT_SETTLE_INSIDE_DEG = 0.5
+#: ``Retargeter.settle`` keeps every arm sphere this far from the body and the
+#: other arm, metres: it moves a sphere closer than this to just past it, and
+#: leaves one further away alone — one line for both, so that a frame just
+#: inside it and the frame before, just outside, stay a step apart. Not the
+#: contact line itself: the spheres are a fit, and an upper arm half a
+#: centimetre clear of its sphere's box was 1.7 cm into the torso's mesh.
+SETTLE_BUFFER_M = 0.01
+#: How far past its line ``Retargeter.settle`` moves what is over it, metres
+#: (or metres at ``FOOT_LEVER_M`` for a sole's tilt).
+SETTLE_MARGIN_M = 0.001
+#: Steps between clip frames larger than this, radians on any joint, are
+#: split for ``Retargeter.dense_path``.
+DENSE_STEP_RAD = 0.05
 #: The fastest an arm joint is let move from frame to frame, as a fraction of
 #: its motor's limit (the export's default speed budget). An arm kept out of
 #: the body cannot take the short way through it, and where the dancer's arm
@@ -394,6 +456,10 @@ class RobotMotion:
     #: (T, 133, 3): the dancer's keypoints in the same pelvis frame, hips'
     #: midpoint at the origin, at the dancer's own size; NaN where not trusted.
     human: F64 | None = None
+    #: (T,): the moment of the clip each frame shows, seconds — the clip's own
+    #: time when the motion was stretched to the robot's speed (``robot.timing``)
+    #: or stood still before and after it (``robot.stand``). ``None``: ``times``.
+    clip_time: F64 | None = None
 
     @property
     def fps(self) -> float:
@@ -418,6 +484,7 @@ class Retargeter:
         damping: float = 0.05,
         smoothness: float = 0.002,
         trajectory_sigma: float = TRAJECTORY_SIGMA_FRAMES,
+        hands: str = "inspire",
     ) -> None:
         self.robot = robot
         self.trajectory_sigma = trajectory_sigma
@@ -463,20 +530,56 @@ class Retargeter:
         # waist or a leg to make way for a hand. And a hand only its wrist, as
         # for its target: pushed out by the whole arm, a hand turned towards
         # the chest swung the arm round behind the back (reference clip, 5.6 s).
+        # Two arms in each other are pushed apart by both arms' joints.
+        if hands not in HAND_SPHERES:
+            raise ValueError(f"hands must be one of {', '.join(HANDS)}, not {hands!r}")
+        self.hands = hands
         self._spheres = []
+        sides, parts = [], []
         for side, sign in (("left", 1.0), ("right", -1.0)):
-            for suffix, (x, y, z), radius in ARM_SPHERES:
+            for suffix, (x, y, z), radius, part in (
+                *ARM_SPHERES,
+                *((suffix, centre, radius, "hand") for suffix, centre, radius in HAND_SPHERES[hands]),
+            ):
                 link = f"{side}_{suffix}"
                 movers = tuple(
                     j for j in robot.ancestors[link]
-                    if self._arm[j] and (suffix != "rubber_hand" or "wrist" in robot.joint_names[j])
+                    if self._arm[j] and (part != "hand" or "wrist" in robot.joint_names[j])
                 )
                 self._spheres.append((link, np.array([x, sign * y, z]), radius, movers))
+                sides.append(side)
+                parts.append(part)
         self._radii = np.array([radius for _link, _offset, radius, _movers in self._spheres])
+        self._arm_movers = {
+            side: tuple(j for j in robot.ancestors[f"{side}_wrist_yaw_link"] if self._arm[j])
+            for side in ("left", "right")
+        }
+        left = [k for k, side in enumerate(sides) if side == "left"]
+        right = [k for k, side in enumerate(sides) if side == "right"]
+        # Upper arms are 30 cm apart at the shoulders: never against each other.
+        top = ("shoulder", "upper")
+        pairs = [(a, b) for a in left for b in right if not (parts[a] in top and parts[b] in top)]
+        self._against_body = np.array([part != "shoulder" for part in parts])
+        self._pair_a = np.array([a for a, _b in pairs], dtype=int)
+        self._pair_b = np.array([b for _a, b in pairs], dtype=int)
+        self._sphere_side = sides
         self._shapes = [
             (link, (np.add(lo, hi)) / 2, (np.subtract(hi, lo)) / 2 - radius, radius)
             for link, lo, hi, radius in BODY_SHAPES
         ]
+        # A sole is levelled by its ankle first; the whole leg only where the
+        # ankle is at its limit (see ``settle``) — but never by hip yaw, which
+        # turns the foot's heading, the one thing a foot's own points cannot
+        # turn back.
+        self._sole = {"left": "left_ankle_roll_link", "right": "right_ankle_roll_link"}
+        self._leg_movers = {
+            side: tuple(j for j in robot.ancestors[link] if self._leg[j] and "hip_yaw" not in robot.joint_names[j])
+            for side, link in self._sole.items()
+        }
+        self._ankle_movers = {
+            side: tuple(j for j in movers if "ankle" in robot.joint_names[j])
+            for side, movers in self._leg_movers.items()
+        }
 
     def _straight_elbow(self, side: str) -> float:
         """The elbow angle at which this arm is straightest, found on the robot's own geometry."""
@@ -642,10 +745,16 @@ class Retargeter:
         planned = iterations or self.iterations
         for iteration in range(max(planned, KEEP_OUT_ITERATIONS)):
             poses, axes, origins = robot.forward_with_axes(q)
-            keep_out = self._keep_out_rows(poses, axes, origins)
+            # A sole tilted past its limit is levelled here by its ankle
+            # alone: given the whole leg against the knee and ankle targets,
+            # the solve wound hip yaw round to make up for the hip pitch it
+            # spent, and the foot's heading with it. ``settle`` uses the leg
+            # afterwards where the ankle was at its limit.
+            keep_out = self._keep_out_rows(poses, axes, origins, whole_leg=False)
             # Past the planned iterations, only while an arm is still inside
-            # the body: pushed out against its targets, it converges slowly.
-            if iteration >= planned and (keep_out is None or keep_out[1].max() <= CLEARANCE_M):
+            # the body or a foot past its limits: pushed out against its
+            # targets, it converges slowly.
+            if iteration >= planned and (keep_out is None or keep_out[2] <= 0.0):
                 break
             goals = self.targets(kp, scores, poses, plant, foot_bias)
             if not goals:
@@ -726,9 +835,13 @@ class Retargeter:
             out[name] = (jac, goal - p, axis_weights)
         return out
 
-    def _intrusions(self, poses: dict[str, F64]) -> list[tuple[int, F64, float]]:
+    def _sphere_centres(self, poses: dict[str, F64]) -> F64:
+        return np.array([(poses[link] @ np.append(offset, 1.0))[:3] for link, offset, _r, _m in self._spheres])
+
+    def _intrusions(self, poses: dict[str, F64], centres: F64 | None = None) -> list[tuple[int, F64, float]]:
         """Each arm sphere within ``CLEARANCE_M`` of the body: (sphere, outward normal, how far inside it)."""
-        centres = np.array([(poses[link] @ np.append(offset, 1.0))[:3] for link, offset, _r, _m in self._spheres])
+        if centres is None:
+            centres = self._sphere_centres(poses)
         found = []
         for body, centre, half, rounding in self._shapes:
             rotation = poses[body][:3, :3]
@@ -737,7 +850,7 @@ class Retargeter:
             outside = np.maximum(excess, 0.0)
             spread = np.linalg.norm(outside, axis=1)
             distance = spread + np.minimum(excess.max(axis=1), 0.0) - rounding - self._radii
-            for k in map(int, np.flatnonzero(distance < CLEARANCE_M)):
+            for k in map(int, np.flatnonzero((distance < CLEARANCE_M) & self._against_body)):
                 if spread[k] > 1e-9:
                     normal = np.sign(local[k]) * outside[k] / spread[k]
                 else:                                 # centre inside the core: out through the nearest face
@@ -747,39 +860,229 @@ class Retargeter:
                 found.append((k, rotation @ normal, CLEARANCE_M - float(distance[k])))
         return found
 
-    def _keep_out_rows(self, poses: dict[str, F64], axes: F64, origins: F64) -> tuple[F64, F64] | None:
-        """One row per arm sphere too close to the body: push it out along the normal, by the arm's joints."""
-        found = self._intrusions(poses)
-        if not found:
+    def _arm_contacts(self, centres: F64) -> list[tuple[int, int, F64, float]]:
+        """Each left/right pair of arm spheres within ``CLEARANCE_M``: (a, b, normal from b to a, how far inside)."""
+        gap = centres[self._pair_a] - centres[self._pair_b]
+        length = np.linalg.norm(gap, axis=1)
+        distance = length - self._radii[self._pair_a] - self._radii[self._pair_b]
+        found = []
+        for k in map(int, np.flatnonzero(distance < CLEARANCE_M)):
+            normal = gap[k] / length[k] if length[k] > 1e-9 else np.array([0.0, 1.0, 0.0])
+            found.append((int(self._pair_a[k]), int(self._pair_b[k]), normal, CLEARANCE_M - float(distance[k])))
+        return found
+
+    def _foot_limits(self, poses: dict[str, F64]) -> list[tuple[str, F64, float, float]]:
+        """What the soles are past: ``(side, direction, how far past the push line, how far past the limit)``.
+
+        For a tilt, ``side`` is the foot and ``direction`` the axis to turn it
+        about to level it, both amounts in metres at ``FOOT_LEVER_M``. For a
+        lift, ``side`` is ``"lift"`` and ``direction`` holds the indices of the
+        higher and the lower foot and the lowest corner of each.
+        """
+        out: list[tuple[str, F64, float, float]] = []
+        up = np.array([0.0, 0.0, 1.0])
+        lowest = {}
+        for side, link in self._sole.items():
+            pose = poses[link]
+            normal = pose[:3, 2]
+            tilt = float(np.arccos(np.clip(normal[2], -1.0, 1.0)))
+            if tilt > np.radians(FOOT_TILT_PUSH_DEG):
+                axis = _unit(np.cross(normal, up))
+                out.append((side, axis, FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_PUSH_DEG)),
+                            FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_MAX_DEG))))
+            corners = np.array([(pose @ np.append(c, 1.0))[:3] for c in SOLE_CORNERS])
+            lowest[side] = corners[int(np.argmin(corners[:, 2]))]
+        rise = float(lowest["left"][2] - lowest["right"][2])
+        if abs(rise) > FOOT_LIFT_PUSH_M:
+            high, low = ("left", "right") if rise > 0 else ("right", "left")
+            out.append(("lift", np.concatenate([lowest[high], lowest[low], [float(high == "left")]]),
+                        abs(rise) - FOOT_LIFT_PUSH_M, abs(rise) - FOOT_LIFT_MAX_M))
+        return out
+
+    def _keep_out_rows(
+        self, poses: dict[str, F64], axes: F64, origins: F64, whole_leg: bool = True
+    ) -> tuple[F64, F64, float, F64] | None:
+        """Rows that push arms out of the body and each other and bring the feet within their limits.
+
+        Returns ``(rows, how far to move along each, the worst violation, what
+        ``settle`` must move per row)``: a violation is how far something is
+        actually past a limit — inside the body or the other arm, or past the
+        feet's limits — in metres, 0 or below if it is not; the rows
+        themselves push on to the clearance (or push line) beyond. ``settle``
+        works to ``SETTLE_BUFFER_M`` from contact, and to a sole's limit. A row's sole movers are its
+        own joints: an arm's for an arm, a foot's ankle (or, with
+        ``whole_leg``, its leg) for a sole.
+        """
+        centres = self._sphere_centres(poses)
+        body = self._intrusions(poses, centres)
+        arms = self._arm_contacts(centres)
+        feet = self._foot_limits(poses)
+        if not (body or arms or feet):
             return None
-        rows = np.zeros((len(found), len(self.robot.actuated)))
-        residuals = np.zeros(len(found))
-        for r, (k, normal, depth) in enumerate(found):
+        joints = len(self.robot.actuated)
+        rows = np.zeros((len(body) + len(arms) + len(feet), joints))
+        residuals = np.zeros(len(rows))
+        past = np.zeros(len(rows))
+        need = np.zeros(len(rows))
+        r = 0
+        for k, normal, depth in body:
             link, offset, _radius, movers = self._spheres[k]
-            p = (poses[link] @ np.append(offset, 1.0))[:3]
+            p = centres[k]
             for j in movers:
                 rows[r, j] = normal @ np.cross(axes[j], p - origins[j])
             residuals[r] = depth
-        return rows, residuals
+            past[r] = depth - CLEARANCE_M
+            need[r] = past[r] + SETTLE_BUFFER_M
+            r += 1
+        for a, b, normal, depth in arms:
+            for k, sign in ((a, 1.0), (b, -1.0)):
+                p = centres[k]
+                for j in self._arm_movers[self._sphere_side[k]]:
+                    rows[r, j] += sign * (normal @ np.cross(axes[j], p - origins[j]))
+            residuals[r] = depth
+            past[r] = depth - CLEARANCE_M
+            need[r] = past[r] + SETTLE_BUFFER_M
+            r += 1
+        for side, direction, push, beyond in feet:
+            if side == "lift":
+                high_point, low_point = direction[:3], direction[3:6]
+                high, low = ("left", "right") if direction[6] > 0.5 else ("right", "left")
+                for j in self._leg_movers[high]:
+                    rows[r, j] -= np.cross(axes[j], high_point - origins[j])[2]
+                for j in self._leg_movers[low]:
+                    rows[r, j] += np.cross(axes[j], low_point - origins[j])[2]
+            else:
+                for j in self._leg_movers[side] if whole_leg else self._ankle_movers[side]:
+                    rows[r, j] = FOOT_LEVER_M * float(direction @ axes[j])
+            residuals[r] = push
+            past[r] = beyond
+            # Settled a little inside the limit, so that the straight line
+            # between two settled frames, which can bow past it, stays inside.
+            need[r] = beyond + FOOT_LEVER_M * np.radians(FOOT_SETTLE_INSIDE_DEG)
+            r += 1
+        return rows, residuals, float(past.max()), need
 
-    def clear_of_body(self, q: F64) -> F64:
-        """``q`` with any arm touching the body moved out of it by the least change of the arm's joints."""
+    def settle(self, q: F64) -> F64:
+        """``q`` with every limit met by the least change: arms out of the body and of each other, feet level.
+
+        A sole is levelled by its ankle while that can, then by the whole leg.
+        Only what is over its line moves — an arm sphere within
+        ``SETTLE_BUFFER_M`` of the body or the other arm, a sole past its
+        limits — and only to ``SETTLE_MARGIN_M`` past the line: pushed on to
+        the clearance, a hand just touching jumped 1.6 cm from the frame
+        before, just clear and left alone.
+        """
         q = q.copy()
-        for _ in range(KEEP_OUT_ITERATIONS):
+        for iteration in range(KEEP_OUT_ITERATIONS):
             poses, axes, origins = self.robot.forward_with_axes(q)
-            keep_out = self._keep_out_rows(poses, axes, origins)
-            if keep_out is None or keep_out[1].max() <= CLEARANCE_M:
+            rows = self._keep_out_rows(poses, axes, origins, whole_leg=iteration >= KEEP_OUT_ITERATIONS // 2)
+            if rows is None or rows[3].max() <= 0.0:
                 break
-            rows, depths = keep_out
-            lhs = rows.T @ rows + np.eye(len(q)) * self.damping**2
-            step = np.clip(np.linalg.solve(lhs, rows.T @ depths), -MAX_STEP, MAX_STEP)
+            active = rows[3] > 0.0
+            jac, depths = rows[0][active], rows[3][active] + SETTLE_MARGIN_M
+            lhs = jac.T @ jac + np.eye(len(q)) * self.damping**2
+            step = np.clip(np.linalg.solve(lhs, jac.T @ depths), -MAX_STEP, MAX_STEP)
             q = np.clip(q + step, self.lower, self.upper)
         return q
 
+    #: The name before feet and the other arm were checked too.
+    clear_of_body = settle
+
     def intrusion(self, q: F64) -> float:
-        """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body at ``q``, metres (0 if clear)."""
-        found = self._intrusions(self.robot.forward(q))
-        return max((depth for _k, _n, depth in found), default=0.0)
+        """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body or other arm, metres (0 if clear)."""
+        poses = self.robot.forward(q)
+        centres = self._sphere_centres(poses)
+        depths = [depth for _k, _n, depth in self._intrusions(poses, centres)]
+        depths += [depth for _a, _b, _n, depth in self._arm_contacts(centres)]
+        return max(depths, default=0.0)
+
+    def feet(self, q: F64) -> tuple[float, float, float]:
+        """``(left sole tilt, right sole tilt, one foot's height above the other)`` at ``q``: degrees, degrees, m."""
+        poses = self.robot.forward(q)
+        tilts, lowest = [], []
+        for link in self._sole.values():
+            pose = poses[link]
+            tilts.append(float(np.degrees(np.arccos(np.clip(pose[2, 2], -1.0, 1.0)))))
+            lowest.append(min(float((pose @ np.append(c, 1.0))[2]) for c in SOLE_CORNERS))
+        return tilts[0], tilts[1], abs(lowest[0] - lowest[1])
+
+    def settle_path(self, frames: F64, end: F64 | None = None, rate: float = DENSE_STEP_RAD) -> F64:
+        """``frames`` settled in order (see ``settle_along``); ``end``: the pose the path must reach as it is."""
+        return settle_along(self.settle, frames, rate, end is not None)
+
+    def dense_path(self, motion: RobotMotion, step: float = DENSE_STEP_RAD) -> RobotMotion:
+        """``motion`` with every step larger than ``step`` split into settled sub-frames, at fractional clip times.
+
+        The clip's frames are poses; between two of them the robot moves, and
+        a straight line in joint space can take an arm through the body — a
+        shoulder that unwinds a radian between two clear frames swings the
+        forearm through the chest. Slowed to the robot's speed (``robot.timing``)
+        every pose on that line is shown and performed, so the line is made
+        feasible here, in the clip's own time, once per retarget: split into
+        sub-frames no more than ``step`` apart, each settled from the one
+        before (``settle_path``). Where a settled sub-frame still jumps more
+        than twice ``step`` from the one before, the crossing is not resolved
+        and the step stays a straight line: ``extras["crossings"]`` counts
+        those steps and
+        ``extras["crossing_depth_m"]`` is the deepest straight-line intrusion
+        among them. The result's ``times`` are clip times and not evenly
+        spaced; ``extras["clip_fps"]`` keeps the clip's frame rate.
+        """
+        times, q = motion.times, motion.q
+        clip = motion.clip_time if motion.clip_time is not None else times
+        fps = motion.fps
+        if len(q) < 2:
+            return replace(motion, clip_time=np.asarray(clip, dtype=np.float64).copy(),
+                           extras={**motion.extras, "clip_fps": fps, "crossings": 0, "crossing_depth_m": 0.0})
+        parts_t, parts_q, parts_i = [np.array([0.0])], [q[:1]], [np.array([0])]
+        crossings, deepest = 0, 0.0
+        for i in range(len(q) - 1):
+            delta = q[i + 1] - q[i]
+            count = int(np.ceil(np.abs(delta).max() / step))
+            if count > 1 and motion.valid[i] and motion.valid[i + 1]:
+                f = np.arange(1, count) / count
+                straight = q[i] + np.outer(f, delta)
+                settled = self.settle_path(straight, end=q[i + 1])
+                path = np.vstack([q[i], settled, q[i + 1]])
+                if np.abs(np.diff(path, axis=0)).max() > 2 * step + 1e-9:
+                    # No smooth way round found: keep the straight line (and
+                    # say so) rather than a jump the timing would crawl through.
+                    crossings += 1
+                    deepest = max(deepest, max(self.intrusion(x) for x in straight))
+                    settled = straight
+                parts_t.append(i + f)
+                parts_q.append(settled)
+                parts_i.append(np.where(f < 0.5, i, i + 1))
+            parts_t.append(np.array([i + 1.0]))
+            parts_q.append(q[i + 1 : i + 2])
+            parts_i.append(np.array([i + 1]))
+        position = np.concatenate(parts_t)                 # in frames, fractional
+        dense_q = np.vstack(parts_q)
+        nearest = np.concatenate(parts_i)
+        frames = np.arange(len(q))
+        new_times = np.interp(position, frames, times)
+        yaw = np.unwrap(np.arctan2(motion.root_rotation[:, 1, 0], motion.root_rotation[:, 0, 0]))
+        if np.allclose(motion.root_rotation[:, 2, 2], 1.0, atol=1e-6):
+            turned = np.interp(position, frames, yaw)
+            c, s = np.cos(turned), np.sin(turned)
+            rotation = np.zeros((len(turned), 3, 3))
+            rotation[:, 0, 0], rotation[:, 0, 1], rotation[:, 1, 0], rotation[:, 1, 1] = c, -s, s, c
+            rotation[:, 2, 2] = 1.0
+        else:
+            rotation = motion.root_rotation[nearest]
+        return replace(
+            motion,
+            times=new_times,
+            q=dense_q,
+            root_rotation=rotation,
+            root_height=np.interp(position, frames, motion.root_height),
+            valid=motion.valid[nearest],
+            error=motion.error[nearest],
+            targets=None if motion.targets is None else motion.targets[nearest],
+            human=None if motion.human is None else motion.human[nearest],
+            clip_time=np.interp(position, frames, clip),
+            extras={**motion.extras, "clip_fps": fps, "crossings": crossings, "crossing_depth_m": deepest},
+        )
 
     def _step_within_limits(self, lhs: F64, rhs: F64, q: F64) -> F64:
         """The least-squares step, re-solved without the leg joints a limit stops.
@@ -910,9 +1213,10 @@ class Retargeter:
             motion = smooth_motion(motion, self.lower, self.upper, self.trajectory_sigma)
         # Averaging two clear poses, or holding back a fast arm, can put it
         # through the body: on the reference clip, an elbow 5.6 cm into the
-        # torso at 6.07 s between frames that each kept it out.
+        # torso at 6.07 s between frames that each kept it out. The same goes
+        # for a sole's tilt.
         for t in map(int, np.flatnonzero(motion.valid)):
-            motion.q[t] = self.clear_of_body(motion.q[t])
+            motion.q[t] = self.settle(motion.q[t])
         motion.root_height = np.array(
             [self.sole_height(q_t, r_t) for q_t, r_t in zip(motion.q, motion.root_rotation, strict=True)]
         )
@@ -939,6 +1243,33 @@ def limit_speed(q: F64, valid: NDArray[np.bool_], times: F64, speed: F64, joints
                 out[t] = np.where(joints, out[previous], out[t])
         if valid[t]:
             previous = t
+    return out
+
+
+def settle_along(settle: Callable[[F64], F64], frames: F64, rate: float, ends_fixed: bool = True) -> F64:
+    """``frames`` — a path — passed through ``settle`` in order, the correction carried from one to the next.
+
+    Settled one by one, neighbouring poses can be pushed out of the body
+    different ways — a hand one way round a hip and the next the other — and
+    the robot would have to jump between them. Each frame starts instead from
+    the last one's correction, so the path stays on one side; and the
+    correction relaxes by at most ``rate`` (radians, any joint) a frame, so an
+    arm that has gone round the body comes back gradually once it is past,
+    not all at once. With ``ends_fixed`` the path must arrive at its next pose
+    as it is, so the correction is also held to what can still relax in the
+    frames left.
+    """
+    out = np.array(frames, dtype=np.float64, copy=True)
+    correction = np.zeros(out.shape[1])
+    count = len(out)
+    for k in range(count):
+        relaxed = correction - np.clip(correction, -rate, rate)
+        if ends_fixed:
+            room = rate * (count - k)
+            relaxed = np.clip(relaxed, -room, room)
+        settled = settle(out[k] + relaxed)
+        correction = settled - out[k]
+        out[k] = settled
     return out
 
 
@@ -1025,35 +1356,46 @@ def smooth_motion(
 
 @dataclass(frozen=True)
 class SpeedReport:
-    """How hard a motion drives the motors, against the URDF's velocity limits."""
+    """How hard a motion drives the motors, against the speed each joint may use."""
 
     peak_velocity: F64         # (J,) rad/s
-    limit: F64                 # (J,) rad/s
+    limit: F64                 # (J,) rad/s, the motors' rated speeds (the URDF's ``velocity``)
     worst_joint: str
-    worst_fraction: float      # peak / limit for the worst joint
-    slowdown: float            # play at 1/slowdown to keep every joint within ``budget`` of its limit
+    worst_fraction: float      # peak / motor limit for the joint nearest its allowed speed
+    slowdown: float            # play at 1/slowdown to keep every joint within its allowed speed
     budget: float
+    #: (J,) rad/s, the speed each joint may use: ``budget`` of its motor, and
+    #: at most the speed limit if one was given.
+    allowed: F64 | None = None
+    max_speed: float | None = None
 
 
-def speed_report(motion: RobotMotion, limits: F64, budget: float = 0.5) -> SpeedReport:
-    """Peak joint speeds of exactly this trajectory, and how much slower it must run to stay in budget.
+def speed_report(motion: RobotMotion, limits: F64, budget: float = 0.5, max_speed: float | None = None) -> SpeedReport:
+    """Peak joint speeds of exactly this trajectory, and how much slower it must run to stay within what is allowed.
 
     The URDF's ``velocity`` is the motor's ceiling, not a comfortable speed;
-    ``budget`` is the fraction of it a motion may use (0.5 by default). The
+    ``budget`` is the fraction of it a motion may use (0.5 by default), and
+    ``max_speed`` (rad/s, every joint) a lower limit still, if given. The
     peak is the true maximum of the trajectory as it will be played or
     exported — not a percentile — so a fast moment is never averaged away.
     """
+    allowed = budget * np.asarray(limits, dtype=np.float64)
+    if max_speed is not None:
+        allowed = np.minimum(allowed, float(max_speed))
     q, t = motion.q, motion.times
     if len(t) < 3:
         zero = np.zeros(q.shape[1])
-        return SpeedReport(zero, limits, motion.joint_names[0], 0.0, 1.0, budget)
+        return SpeedReport(zero, limits, motion.joint_names[0], 0.0, 1.0, budget, allowed, max_speed)
     velocity = np.gradient(q, t, axis=0)
     velocity[~motion.valid] = 0.0
     peak = np.abs(velocity).max(axis=0)
-    fraction = peak / limits
-    worst = int(np.argmax(fraction))
-    slowdown = max(1.0, float(fraction[worst]) / budget)
-    return SpeedReport(peak, limits, motion.joint_names[worst], float(fraction[worst]), slowdown, budget)
+    over = peak / allowed
+    worst = int(np.argmax(over))
+    slowdown = max(1.0, float(over[worst]))
+    return SpeedReport(
+        peak, limits, motion.joint_names[worst], float(peak[worst] / limits[worst]), slowdown, budget,
+        allowed, max_speed
+    )
 
 
 def retime(motion: RobotMotion, slowdown: float) -> RobotMotion:
@@ -1081,5 +1423,6 @@ def retime(motion: RobotMotion, slowdown: float) -> RobotMotion:
         error=motion.error[nearest],
         targets=None if motion.targets is None else motion.targets[nearest],
         human=None if motion.human is None else motion.human[nearest],
+        clip_time=np.interp(source, t, motion.clip_time if motion.clip_time is not None else motion.times),
         extras={**motion.extras, "slowdown": slowdown},
     )

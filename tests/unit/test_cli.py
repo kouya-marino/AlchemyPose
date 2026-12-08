@@ -698,6 +698,9 @@ def test_retarget_starts_and_ends_standing_unless_told_not_to(_retarget_stubs, t
         standing = data["standing"]
         assert len(standing) > 8 and standing[0] and standing[-1]
         assert int((~standing).sum()) == 8, "the clip's own frames are all still there"
+        meta = __import__("json").loads(str(data["metadata"]))
+        assert meta["max_speed_rad_s"] == 3.0 and meta["stretch_mode"] == "local" and meta["hands"] == "inspire"
+        assert len(data["clip_time"]) == len(standing)
 
 
 def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> None:
@@ -707,3 +710,5 @@ def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> N
     npz = ["--npz", str(tmp_path / "a.npz")]
     assert "--root" in runner.invoke(app, ["retarget", str(clip), *npz, "--root", "flying"]).output
     assert "--slow" in runner.invoke(app, ["retarget", str(clip), *npz, "--slow", "0.5"]).output
+    assert "--stretch" in runner.invoke(app, ["retarget", str(clip), *npz, "--stretch", "fast"]).output
+    assert "--hands" in runner.invoke(app, ["retarget", str(clip), *npz, "--hands", "dex3"]).output

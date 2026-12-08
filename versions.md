@@ -19,6 +19,14 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.3.0 — at the robot's pace, clear of itself, on steady feet · 4.3.0 · 2026-12-08
+
+A speed limit for every joint (3.0 rad/s by default) decides how long a clip
+takes: the motion is stretched wherever the dancer is faster, and the video slows
+with it. The poses between frames are kept clear too. The arms, with Inspire hands,
+are kept out of the whole body and of each other, and the soles stay within 10° of
+level with neither foot more than 15 cm up.
+
 ### v4.2.0 — standing at both ends, and the target beside the dancer · 4.2.0 · 2026-12-08
 
 The G1 now stands up into a clip and returns to standing after it — mjlab's

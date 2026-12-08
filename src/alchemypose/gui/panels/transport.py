@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QWidget
 
@@ -38,6 +39,8 @@ class TransportBar(QWidget):
         self._frame_count = 0
         self._lead = 0
         self._tail = 0
+        #: Clip frame per timeline position on the robot's timeline, or None.
+        self._map: np.ndarray | None = None
 
         self.play_button = QPushButton("Play")
         self.play_button.setCheckable(True)
@@ -50,7 +53,7 @@ class TransportBar(QWidget):
         self.slider.valueChanged.connect(self.position_changed.emit)
 
         self.time_label = QLabel(format_time(0.0))
-        self.time_label.setMinimumWidth(150)
+        self.time_label.setMinimumWidth(320)
         self.time_label.setStyleSheet(f"color: {theme.TEXT_DIM};")
 
         self.analysis_label = QLabel("")
@@ -82,6 +85,7 @@ class TransportBar(QWidget):
         """Set up for a newly opened video, parked on frame 0."""
         self._frame_count = frame_count
         self._lead = self._tail = 0
+        self._map = None
         self._fps = fps if fps > 0 else 30.0
         self.slider.blockSignals(True)
         try:
@@ -96,13 +100,23 @@ class TransportBar(QWidget):
         """Add ``lead`` positions before the clip and ``tail`` after; park at ``position``.
 
         The padding is the G1 standing up into the clip and back out.
-
-        Times stay the clip's own: the stand-up reads as before 0:00.
         """
-        self._lead, self._tail = lead, tail
+        count = self._frame_count
+        frames = np.concatenate([np.zeros(lead, np.int64), np.arange(count), np.full(tail, max(0, count - 1))])
+        self.set_timeline(None if lead == tail == 0 else frames, lead, tail, position)
+
+    def set_timeline(self, frames: np.ndarray | None, lead: int, tail: int, position: int) -> None:
+        """Run the scrubber over the robot's timeline: position ``k`` shows clip frame ``frames[k]``.
+
+        ``lead`` and ``tail`` positions at the ends are the G1 standing up into
+        the clip and back out. ``None`` is the clip's own timeline.
+        """
+        self._map = None if frames is None or not len(frames) else np.asarray(frames, dtype=np.int64)
+        self._lead, self._tail = (lead, tail) if self._map is not None else (0, 0)
+        length = self._frame_count if self._map is None else len(self._map)
         self.slider.blockSignals(True)
         try:
-            self.slider.setRange(0, max(0, lead + self._frame_count + tail - 1))
+            self.slider.setRange(0, max(0, length - 1))
             self.slider.setValue(position)
         finally:
             self.slider.blockSignals(False)
@@ -154,15 +168,32 @@ class TransportBar(QWidget):
 
     def _update_time(self, index: int) -> None:
         last = max(0, self._frame_count - 1)
-        frame = index - self._lead
-        if frame < 0:
+        clip_total = format_time(last / self._fps)
+        if self._map is None:
+            frame = min(max(index, 0), last)
+            self.time_label.setText(f"{format_time(frame / self._fps)} / {clip_total}  ·  {frame}")
+            return
+        end = len(self._map) - 1
+        index = max(0, min(index, end))
+        frame = int(self._map[index])
+        if index < self._lead:
             where = "G1 standing up"
-        elif frame > last:
+        elif index > end - self._tail:
             where = "G1 back to standing"
         else:
-            where = str(frame)
-        shown = format_time(min(max(frame, 0), last) / self._fps)
-        self.time_label.setText(f"{shown} / {format_time(last / self._fps)}  ·  {where}")
+            # How fast the clip runs here: clip frames per robot frame, over a third of a second.
+            span = max(1, int(round(self._fps / 6)))
+            a, b = max(self._lead, index - span), min(end - self._tail, index + span)
+            pace = (int(self._map[b]) - int(self._map[a])) / max(1, b - a)
+            where = f"clip at {pace:.2g}×" if pace < 0.95 else "clip at 1×"
+        self.time_label.setText(
+            f"{format_time(frame / self._fps)}  ·  G1 {format_time(index / self._fps)} / "
+            f"{format_time(end / self._fps)}  ·  {where}"
+        )
+        self.time_label.setToolTip(
+            f"Clip time {format_time(frame / self._fps)} of {clip_total} (frame {frame}); the G1's own time on the "
+            "right — the clip is slowed where the robot cannot keep up with the dancer"
+        )
 
     def _on_play_toggled(self, playing: bool) -> None:
         self.play_button.setText("Pause" if playing else "Play")

@@ -421,7 +421,15 @@ def retarget(
     csv_out: Path | None = typer.Option(None, "--csv", help="Also write Unitree's 36-column CSV (quaternion xyzw)."),
     track: int = typer.Option(0, help="Which tracked person: 0 is whoever is on screen longest."),
     root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
-    slow: str = typer.Option("auto", help="Slow-down factor, or 'auto' to fit the motors' speed budget."),
+    slow: str = typer.Option("auto", help="Slow-down factor, or 'auto' to fit the speed limit (--max-speed)."),
+    max_speed: float = typer.Option(
+        3.0, "--max-speed", min=0.0,
+        help="Speed limit for every joint, rad/s; where the dancer is faster the clip is slowed. 0: motors only.",
+    ),
+    stretch: str = typer.Option(
+        "local", help="Slow only the moments too fast for the limit (local) or the whole clip evenly (even)."
+    ),
+    hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
     stand: bool = typer.Option(
         True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
@@ -440,6 +448,10 @@ def retarget(
         raise _fail(f"{path} not found.")
     if root not in ("fixed", "planted"):
         raise _fail("--root must be fixed or planted.")
+    if stretch not in ("local", "even"):
+        raise _fail("--stretch must be local or even.")
+    if hands not in ("inspire", "rubber"):
+        raise _fail("--hands must be inspire or rubber.")
     try:
         slowdown: float | str = "auto" if slow == "auto" else float(slow)
     except ValueError:
@@ -473,21 +485,24 @@ def retarget(
             reader.close()
         robot_dir = assets.ensure_g1()
         robot = load_urdf(robot_dir / assets.URDF)
-        retargeter = Retargeter(robot)
+        retargeter = Retargeter(robot, hands=hands)
         motion = retargeter.retarget(smooth_frames(result.frames, fps), track_id=track)
         reference = export.build_reference(
-            motion, retargeter, root=root, slowdown=slowdown, budget=budget, source=str(path),  # type: ignore[arg-type]
-            stand=stand,
+            motion, retargeter, root=root, slowdown=slowdown, budget=budget,  # type: ignore[arg-type]
+            max_speed=max_speed if max_speed > 0 else None, stretch=stretch,  # type: ignore[arg-type]
+            source=str(path), stand=stand,
         )
     except (AlchemyPoseError, ValueError) as exc:
         raise _fail(str(exc)) from exc
 
     meta = reference.metadata
-    miss = float(np.nanmedian(reference.error)) * 100
+    # Per clip frame: a slowed passage repeats its frames, and would count them many times.
+    once = np.unique(np.floor(reference.clip_time * reference.fps + 1e-6), return_index=True)[1]
+    miss = float(np.nanmedian(reference.error[once])) * 100
     typer.echo(
         f"{reference.frames} frames at {reference.fps:g} fps · median miss {miss:.1f} cm · "
-        f"peak {meta['peak_speed_fraction']:.0%} of {meta['peak_speed_joint']} speed · "
-        f"slowed {meta['slowdown']:.2f}x · root {root}"
+        f"peak {meta['peak_speed_rad_s']:.1f} rad/s ({meta['peak_speed_joint']}) · "
+        f"slowed {meta['slowdown']:.2f}x ({meta['stretch_mode']}, up to {meta['slowest']:.1f}x) · root {root}"
         + (f" · stands {meta['stand_lead_in_s']:.1f} s in, {meta['stand_lead_out_s']:.1f} s out" if stand else ""),
         err=True,
     )
