@@ -30,13 +30,13 @@ def _motion(q: np.ndarray, yaw: float = 0.0, valid: np.ndarray | None = None, fp
 
 
 def test_an_upright_root_is_0001_in_unitree_order_and_1000_in_mujoco_order() -> None:
-    reference = export.build_reference(_motion(np.zeros((10, 29))), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(np.zeros((10, 29))), RETARGET, root="fixed", stand=False)
     assert export.unitree_rows(reference)[0, 3:7] == pytest.approx([0, 0, 0, 1])
     assert export.mujoco_qpos(reference)[0, 3:7] == pytest.approx([1, 0, 0, 0])
 
 
 def test_a_quarter_turn_tells_the_two_quaternion_orders_apart() -> None:
-    reference = export.build_reference(_motion(np.zeros((10, 29)), yaw=np.pi / 2), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(np.zeros((10, 29)), yaw=np.pi / 2), RETARGET, root="fixed", stand=False)
     s = np.sqrt(0.5)
     assert export.unitree_rows(reference)[0, 3:7] == pytest.approx([0, 0, s, s])     # x y z w
     assert export.mujoco_qpos(reference)[0, 3:7] == pytest.approx([s, 0, 0, s])      # w x y z
@@ -45,7 +45,7 @@ def test_a_quarter_turn_tells_the_two_quaternion_orders_apart() -> None:
 def test_the_unitree_csv_has_36_columns_no_header_and_round_trips() -> None:
     rng = np.random.default_rng(0)
     q = rng.uniform(G1.lower, G1.upper, (12, 29)) * 0.2
-    reference = export.build_reference(_motion(q, yaw=0.4), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(q, yaw=0.4), RETARGET, root="fixed", stand=False)
     text = export.unitree_csv(reference)
     lines = text.strip().splitlines()
     assert len(lines) == reference.frames
@@ -63,7 +63,7 @@ def test_frames_before_and_after_the_person_are_trimmed_and_gaps_filled_and_flag
     valid[:3] = valid[-2:] = False                 # not there yet / gone
     valid[10] = False                              # one frame missing in the middle
     q[10, 3] = 9.0                                 # whatever the retarget held there
-    reference = export.build_reference(_motion(q, valid=valid), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(q, valid=valid), RETARGET, root="fixed", stand=False)
     assert reference.frames == 15
     assert reference.times[0] == 0.0
     assert reference.interpolated.tolist().count(True) == 1
@@ -76,7 +76,7 @@ def test_joint_velocities_integrate_back_to_the_joint_positions() -> None:
     t = np.arange(60) / 30.0
     q = np.zeros((60, 29))
     q[:, 3] = 0.5 + 0.4 * np.sin(2 * np.pi * 0.7 * t)
-    reference = export.build_reference(_motion(q), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(q), RETARGET, root="fixed", stand=False)
     integrated = reference.joint_pos[0, 3] + np.concatenate([[0.0], np.cumsum(
         (reference.joint_vel[1:, 3] + reference.joint_vel[:-1, 3]) / 2 / reference.fps)])
     assert integrated == pytest.approx(reference.joint_pos[:, 3], abs=0.02)
@@ -85,12 +85,12 @@ def test_joint_velocities_integrate_back_to_the_joint_positions() -> None:
 def test_a_fixed_root_never_travels() -> None:
     rng = np.random.default_rng(1)
     q = rng.uniform(G1.lower, G1.upper, (30, 29)) * 0.3
-    reference = export.build_reference(_motion(q), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(q), RETARGET, root="fixed", stand=False)
     assert np.all(reference.root_pos[:, :2] == 0.0)
 
 
 def test_a_planted_root_stays_put_when_the_robot_stands_still() -> None:
-    reference = export.build_reference(_motion(np.zeros((30, 29))), RETARGET, root="planted")
+    reference = export.build_reference(_motion(np.zeros((30, 29))), RETARGET, root="planted", stand=False)
     assert np.abs(reference.root_pos[:, :2]).max() < 1e-9
     assert reference.contacts.all(), "both feet on the floor"
 
@@ -102,7 +102,7 @@ def test_a_planted_root_moves_opposite_to_a_sliding_stance_foot() -> None:
     q[:, G1.index("right_knee_joint")] = 1.6                     # lift the right foot well clear: left is stance
     q[:, G1.index("right_hip_pitch_joint")] = -0.9
     q[:, G1.index("left_hip_pitch_joint")] = np.linspace(0.0, 0.4, count)   # left leg swings back
-    reference = export.build_reference(_motion(q), RETARGET, root="planted")
+    reference = export.build_reference(_motion(q), RETARGET, root="planted", stand=False)
     assert reference.root_pos[-1, 0] > 0.05
     assert reference.contacts[:, 0].all() and not reference.contacts[:, 1].any()
 
@@ -114,7 +114,7 @@ def test_auto_slowdown_brings_the_fastest_joint_inside_the_budget() -> None:
     q[:, knee] = np.linspace(0.0, 2.5, count)                     # 2.5 rad in 1 s
     limits = np.array([j.velocity for j in G1.actuated])
     budget = 1.25 / limits[knee]                                  # allow only 1.25 rad/s on that knee
-    reference = export.build_reference(_motion(q), RETARGET, root="fixed", slowdown="auto", budget=budget)
+    reference = export.build_reference(_motion(q), RETARGET, root="fixed", slowdown="auto", budget=budget, stand=False)
     assert reference.metadata["slowdown"] == pytest.approx(2.0, rel=0.05)
     assert np.abs(reference.joint_vel[:, knee]).max() <= 1.25 * 1.05
     assert reference.times[-1] == pytest.approx(2.0, abs=0.05)
@@ -159,7 +159,7 @@ def test_mujoco_places_the_robot_exactly_where_this_package_does() -> None:
     # which is right for real motion and wrong for unrelated poses frame to frame.
     a, b = rng.uniform(G1.lower, G1.upper, (2, 29)) * 0.3
     q = a + np.linspace(0.0, 1.0, 20)[:, None] * (b - a)
-    reference = export.build_reference(_motion(q, yaw=0.7), RETARGET, root="fixed")
+    reference = export.build_reference(_motion(q, yaw=0.7), RETARGET, root="fixed", stand=False)
     report = simcheck.check(reference, assets.g1_dir() / assets.MJCF, G1)
     assert report.fk_max_error_m < 1e-5
     assert report.range_violations == 0

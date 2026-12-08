@@ -602,3 +602,23 @@ def test_no_arm_is_left_in_the_body_by_smoothing_between_clear_poses() -> None:
 
     motion = Alternating(G1).retarget(_arm_clip([(0.0, 0.0, -1.0)] * 24))
     assert max(RETARGET.intrusion(q) for q in motion.q) <= rt.CLEARANCE_M
+
+
+def test_each_frame_records_where_the_solve_aimed_and_the_dancer_beside_it() -> None:
+    q_bent = np.zeros(29)
+    q_bent[G1.joint_names.index("left_elbow_joint")] = 1.0
+    q_bent[G1.joint_names.index("left_shoulder_pitch_joint")] = -0.8
+    q_bent[G1.joint_names.index("waist_yaw_joint")] = 0.4     # arm targets hang from the turned shoulder
+    q_bent[G1.joint_names.index("right_knee_joint")] = 0.6
+    kp, scores = _human_from_robot(q_bent)
+    frames = tuple(_clip_frame(i, kp, scores) for i in range(3))
+    motion = Retargeter(G1, trajectory_sigma=0.0).retarget(frames)
+    assert motion.targets is not None and motion.human is not None
+    assert motion.targets.shape == (3, len(rt.TARGET_NAMES), 3)
+    poses = G1.forward(motion.q[2])
+    for name in ("l_wrist", "l_elbow", "r_ankle", "r_knee"):
+        aimed = motion.targets[2, rt.TARGET_NAMES.index(name)]
+        assert np.linalg.norm(aimed - _point(poses, name)) < 0.03, f"{name}: a reachable target is reached"
+    human = motion.human[2]
+    assert np.linalg.norm((human[rt.L_HIP] + human[rt.R_HIP]) / 2) < 1e-6, "hips' midpoint at the origin"
+    assert np.isnan(human[30]).all(), "keypoints with no confidence are left out"

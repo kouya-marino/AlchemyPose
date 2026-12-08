@@ -675,7 +675,8 @@ def test_retarget_writes_a_named_npz_and_a_36_column_csv(_retarget_stubs, tmp_pa
     import numpy as np
 
     out_npz, out_csv = tmp_path / "g1.npz", tmp_path / "g1.csv"
-    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out_npz), "--csv", str(out_csv)])
+    args = ["retarget", str(_retarget_stubs), "--npz", str(out_npz), "--csv", str(out_csv), "--no-stand"]
+    result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     with np.load(out_npz) as data:
         assert data["joint_pos"].shape == (8, 29)
@@ -684,6 +685,19 @@ def test_retarget_writes_a_named_npz_and_a_36_column_csv(_retarget_stubs, tmp_pa
     assert rows.shape == (8, 36)
     assert rows[0, 6] == pytest.approx(1.0, abs=1e-3), "w last in Unitree's layout"
     assert "--input_fps 30" in result.stderr
+
+
+def test_retarget_starts_and_ends_standing_unless_told_not_to(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    import numpy as np
+
+    out_npz = tmp_path / "g1.npz"
+    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out_npz)])
+    assert result.exit_code == 0, result.output
+    assert "stands" in result.stderr
+    with np.load(out_npz) as data:
+        standing = data["standing"]
+        assert len(standing) > 8 and standing[0] and standing[-1]
+        assert int((~standing).sum()) == 8, "the clip's own frames are all still there"
 
 
 def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> None:

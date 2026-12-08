@@ -63,7 +63,7 @@ class VideoController(QObject):
 
     #: ``(index, bgr, view)`` — the frame to show and the one-frame result to
     #: draw over it (``None`` while that frame is not analysed yet).
-    frame_ready = Signal(int, object, object)
+    frame_ready = Signal(int, object, object)   # timeline position, bgr, PoseResult | None
     analysis_progress = Signal(int, int)        # done, total
     analysis_finished = Signal(object, bool)    # PoseResult, was_cached
     analysis_failed = Signal(str)
@@ -93,7 +93,12 @@ class VideoController(QObject):
         self._smoothed: tuple[PoseFrame, ...] | None = None
         self._smoothing = True
         self._tracks = 0
+        #: The playhead, on a timeline that may run ``_lead`` positions before
+        #: the clip's first frame and ``_tail`` after its last (the G1 standing
+        #: up into the clip and back); those show the first or last frame.
         self._index = 0
+        self._lead = 0
+        self._tail = 0
         self._generation = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -143,7 +148,28 @@ class VideoController(QObject):
 
     @property
     def index(self) -> int:
+        """The playhead on the timeline (see ``set_padding``)."""
         return self._index
+
+    @property
+    def length(self) -> int:
+        """Positions on the timeline: the clip's frames plus any padding."""
+        info = self.info
+        return 0 if info is None else self._lead + info.frame_count + self._tail
+
+    @property
+    def frame_index(self) -> int:
+        """The clip frame on screen."""
+        info = self.info
+        last = 0 if info is None else max(0, info.frame_count - 1)
+        return max(0, min(self._index - self._lead, last))
+
+    def set_padding(self, lead: int, tail: int) -> None:
+        """Lengthen the timeline by ``lead`` positions before the clip and ``tail`` after; the frame stays put."""
+        frame = self.frame_index
+        self._lead, self._tail = max(0, lead), max(0, tail)
+        self._index = frame + self._lead
+        self._clock = (time.monotonic(), self._index)
 
     @property
     def analysing(self) -> bool:
@@ -162,7 +188,7 @@ class VideoController(QObject):
         self._reader, self._path = reader, path
         self._generation += 1
         self._partial, self._result, self._smoothed, self._tracks = {}, None, None, 0
-        self._index = 0
+        self._index = self._lead = self._tail = 0
         self._stop = threading.Event()
         generation, stop = self._generation, self._stop
 
@@ -213,7 +239,7 @@ class VideoController(QObject):
         info = self.info
         if info is None:
             return
-        if self._index >= info.frame_count - 1:
+        if self._index >= self.length - 1:
             self.show(0)                          # play from the start again
         self._clock = (time.monotonic(), self._index)
         self.frames_skipped = 0
@@ -249,8 +275,8 @@ class VideoController(QObject):
             return
         started_at, started_index = self._clock
         due = started_index + int((time.monotonic() - started_at) * info.fps * self._speed)
-        if due >= info.frame_count:
-            self.show(info.frame_count - 1)
+        if due >= self.length:
+            self.show(self.length - 1)
             self.pause()
             return
         if due <= self._index:
@@ -259,19 +285,19 @@ class VideoController(QObject):
         self.show(due)
 
     def show(self, index: int) -> None:
-        """Decode ``index`` and announce it with whatever pose is known for it."""
+        """Go to timeline position ``index``; decode its frame and announce it with whatever pose is known."""
         if self._reader is None:
             return
-        info = self._reader.info
-        index = max(0, min(index, max(0, info.frame_count - 1)))
+        index = max(0, min(index, max(0, self.length - 1)))
+        frame = max(0, min(index - self._lead, self._reader.info.frame_count - 1))
         try:
-            bgr = self._reader.read(index)
+            bgr = self._reader.read(frame)
         except Exception as exc:  # noqa: BLE001 - a bad frame stops playback, not the app
             self.pause()
-            self.analysis_failed.emit(f"could not read frame {index}: {exc}")
+            self.analysis_failed.emit(f"could not read frame {frame}: {exc}")
             return
         self._index = index
-        self.frame_ready.emit(index, bgr, self.view(index))
+        self.frame_ready.emit(index, bgr, self.view(frame))
 
     def view(self, index: int) -> PoseResult | None:
         """The one-frame result to draw at ``index``, or ``None`` if not analysed yet.
@@ -311,7 +337,7 @@ class VideoController(QObject):
             return
         self._partial[frame.frame_index] = frame
         self.analysis_progress.emit(done, total)
-        if frame.frame_index == self._index and not self.playing:
+        if frame.frame_index == self.frame_index and not self.playing:
             self.show(self._index)        # the frame under a parked playhead just got its pose
 
     def _on_finished(self, result: PoseResult, cached: bool, generation: int) -> None:

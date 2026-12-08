@@ -24,6 +24,46 @@ def test_offscreen_the_robot_panel_explains_itself_and_still_records_poses(qtbot
     assert view.last_pose is not None
 
 
+def test_the_dancer_and_the_targets_are_drawn_where_the_robot_stands(qtbot) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.gui.view3d.robot import HUMAN_BONES, TARGET_BONES, RobotView
+
+    view = RobotView()
+    qtbot.addWidget(view)
+    view.load(G1, [])
+    human = np.full((133, 3), np.nan)
+    human[5:17] = np.random.default_rng(0).normal(size=(12, 3)) * 0.2
+    targets = {name: np.array([0.1, 0.0, 0.0]) for bone in TARGET_BONES for name in bone}
+    targets["l_hand"] = np.full(3, np.nan)
+    turned = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    view.set_pose(np.zeros(29), turned, 0.75, human=human, targets=targets)
+    dancer, aimed = view.overlay_segments()
+    body_only = sum(1 for a, b in HUMAN_BONES if a < 17 and b < 17)
+    assert len(dancer) == 2 * body_only, "bones to the unseen feet are left out"
+    assert len(aimed) == 2 * (len(TARGET_BONES) - 1), "the hand with no target is left out"
+    assert aimed[0] == pytest.approx([0.0, 0.1, 0.75]), "turned and raised with the robot"
+    view.human_box.setChecked(False)
+    assert len(view.overlay_segments()[0]) == 0 and len(view.overlay_segments()[1]) > 0
+
+
+def test_the_controller_puts_the_dancers_hips_between_the_robots_leg_anchors() -> None:
+    from alchemypose.gui.robot import RobotController
+    from alchemypose.robot.retarget import TARGET_NAMES, Retargeter, RobotMotion
+
+    hips = Retargeter(G1).rest.hips
+    controller = RobotController()
+    human = np.zeros((1, 133, 3))
+    human[0, 11], human[0, 12] = [0.0, 0.1, 0.0], [0.0, -0.1, 0.0]
+    controller.motion = RobotMotion(
+        G1.joint_names, np.zeros(1), np.zeros((1, 29)), np.eye(3)[None], np.full(1, 0.8), np.ones(1, dtype=bool),
+        np.zeros(1), np.eye(3), targets=np.zeros((1, len(TARGET_NAMES), 3)), human=human,
+    )
+    controller._hips = hips
+    dancer, targets = controller.overlay(0)
+    assert dancer is not None and targets is not None
+    assert (dancer[11] + dancer[12]) / 2 == pytest.approx((hips["l"] + hips["r"]) / 2)
+    assert targets["l_hip"] == pytest.approx(hips["l"])
+
+
 def test_link_transforms_place_the_pelvis_at_the_root_pose() -> None:
     from alchemypose.gui.view3d.robot import link_transforms
 
@@ -96,11 +136,13 @@ def test_g1_export_needs_a_motion_and_then_writes_a_reference(qtbot, reporter, t
     q = np.zeros((count, 29))
     retargeter = Retargeter(G1)
     window.robot.robot = G1
-    window.robot.motion = RobotMotion(
+    window.robot.dance = RobotMotion(
         G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
         np.full(count, retargeter.sole_height(q[0], np.eye(3))), np.ones(count, dtype=bool), np.zeros(count), np.eye(3),
     )
     window._export_writer("g1.npz")(tmp_path / "m.npz")
     window._export_writer("g1.csv")(tmp_path / "m.csv")
-    assert export.load_npz(tmp_path / "m.npz").frames == count
-    assert np.loadtxt(tmp_path / "m.csv", delimiter=",").shape == (count, 36)
+    written = export.load_npz(tmp_path / "m.npz")
+    assert int((~written.standing).sum()) == count, "every frame of the clip, plus standing up and back"
+    assert written.standing[0] and written.standing[-1]
+    assert np.loadtxt(tmp_path / "m.csv", delimiter=",").shape == (written.frames, 36)
