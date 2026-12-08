@@ -731,7 +731,7 @@ all pass, bar the two that need CoreML and skip anywhere else — measured on Li
 757 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights the same Linux run reports 739 passed and 15 skipped (the extra two parse the
+weights the same Linux run reports 744 passed and 15 skipped (the extra two parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
 their own clips with PyAV (a `dev` dependency) and never touch a file on disk beyond
