@@ -38,7 +38,7 @@ class RobotController(QObject):
     failed = Signal(str)
 
     _model_loaded = Signal(object, object, int)
-    _retargeted = Signal(object, object, object, int)     # RobotMotion as shown, (dance, dense path), Retargeter
+    _retargeted = Signal(object, object, object, int)     # shown, (dance, dense path, limit, stretch), Retargeter
     _failed = Signal(str, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -127,7 +127,7 @@ class RobotController(QObject):
             except Exception as exc:  # noqa: BLE001
                 self._failed.emit(f"retargeting failed: {exc}", generation)
                 return
-            self._retargeted.emit(shown, (dance, path), retargeter, generation)
+            self._retargeted.emit(shown, (dance, path, max_speed, stretch), retargeter, generation)
 
         threading.Thread(target=run, name="alchemypose-retarget", daemon=True).start()
 
@@ -180,11 +180,14 @@ class RobotController(QObject):
         self.model_ready.emit(robot, meshes)
 
     def _on_retargeted(
-        self, shown: RobotMotion, retargeted: tuple[RobotMotion, RobotMotion], retargeter: Retargeter, generation: int
+        self, shown: RobotMotion, retargeted: tuple[RobotMotion, RobotMotion, float | None, str],
+        retargeter: Retargeter, generation: int,
     ) -> None:
         if generation != self._generation or self.robot is None:
             return
-        dance, self._path = retargeted
+        dance, self._path, max_speed, stretch = retargeted
+        if (max_speed, stretch) != (self.max_speed, self.stretch):     # the limit changed while it ran
+            shown = timed(self._path, retargeter, self.max_speed, self.stretch)
         self._retargeter = retargeter
         self._hips = retargeter.rest.hips
         self._show(shown, dance)

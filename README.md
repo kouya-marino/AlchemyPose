@@ -260,24 +260,24 @@ in a wider stance, the feet slide to it rather than step.
 
 **At the robot's own pace.** A dancer's arm swings at 15–30 rad/s; a G1 run safely
 moves far slower. So the clip is played at the speed the robot could actually keep:
-**Speed limit** above the panel (default 3.0 rad/s, every joint — a conservative
+**Speed** above the panel (default 3.0 rad/s, every joint — a conservative
 limit for a real G1, whose motors are rated at 20–37 rad/s — and never more than half a
 motor's rated speed) stretches the clip wherever
 the dancer is faster, and the video slows with it, so what plays side by side is the
-robot's real timing. *slow fast moments* (the default) slows only where needed, easing
-in and out over a quarter-second; *slow whole clip* slows it evenly, which keeps its
-rhythm and can make it many times longer. The time label shows both clocks — the
-clip's and the G1's — and how slowly the clip runs where it is slowed. Set the limit
-to 0 (*motors*) for half of each motor's rated speed only. Changing it re-times the
-motion at once, without retargeting again. On the reference clip, 3.0 rad/s makes the
-10 s dance 26 s (6.7× at its slowest moment); evenly, 67 s.
+robot's real timing. *where fast* (the default) slows only where needed, easing in and
+out over a quarter-second; *whole clip* slows it evenly, which keeps its rhythm and can
+make it many times longer. The time label shows both clocks — the clip's and the
+G1's — and how slowly the clip runs there. Set the limit to 0 (*motors*) for half of
+each motor's rated speed only. Changing it re-times the motion at once, without
+retargeting again. On the reference clip, 3.0 rad/s makes the 10 s dance 26.6 s (6.1× at
+its slowest moment); evenly, 61 s.
 
 Slowed down, the robot no longer jumps from one video frame to the next: it passes
 through every pose in between, and a straight line between two poses can take an arm
 through its own body. So steps between frames are split into poses no more than 0.05
 rad apart, each kept clear of the body and the other arm, before the timing. Where no
 smooth way round is found the step stays a straight line, and the export counts it
-(`unresolved_crossings`; 2 on the reference clip, 31 on a 28 s dance tutorial).
+(`unresolved_crossings`; 1 step on the reference clip, 34 on a 28 s dance tutorial).
 
 Two skeletons can be drawn over the robot, each with its own toggle above the panel.
 **Dancer** (grey) is the 3D skeleton as the camera saw it, at the dancer's own size,
@@ -312,13 +312,11 @@ sole within 10° of level and neither foot more than 15 cm above the other. The 
 joint angles are relative to it.
 
 **How well, on the reference dance clip** (300 frames, Linux): the robot's points land
-a median 2.7 cm from their targets (8.0 cm at the 95th percentile), in about 30 s for
-the clip. A perfectly neutral human — arms and legs hanging straight — comes out as the
-robot's own neutral pose, within 3 mm. The fastest joint peaks at 43% of its motor's
-rated speed, so the dance fits the robot as recorded. No forearm or hand enters the
-robot's body in any frame (Unitree's MuJoCo model, with the hands made solid). Where the dancer's foot is
-planted, the G1's sole is level to a median 0.1° (over 5° in 3% of planted frames,
-where the foot is hidden or the legs cross).
+a median 2.9 cm from their targets, in about 30 s for the clip. A perfectly neutral
+human — arms and legs hanging straight — comes out as the robot's own neutral pose,
+within 3 mm. As danced, the fastest joint (the left shoulder's pitch) peaks at 15 rad/s,
+five times the 3.0 rad/s limit, so the robot's version runs 26.6 s. Where the dancer's
+foot is planted, the G1's sole is level to a median 0.1°, and no sole tilts past 10°.
 
 *Corrected in 4.1.2:* through 4.1.1 the G1's left arm went through its own chest as the
 dancer swung an arm across theirs, at 5.3–6.1 s — elbow and forearm up to 10 cm inside
@@ -358,13 +356,22 @@ light zero-phase smoothing, so a fast moment is never averaged away.
 
 **Measured in 4.3.0**, on three clips with Unitree's Inspire-hand model in MuJoCo
 (kinematics; pairs of links two joints apart or fewer, or already touching at the
-standing pose, left out): self-contact fell from 78 of 300 frames to 14 of 300 clip steps on
-the reference clip (4 deeper than 1 cm), from 352 of 845 to 53 of 845 on a dance
-tutorial, and from 300 of 1307 to 74 of 1307 on a third clip. The standing moves touch
-nothing. No joint passes 3.0 rad/s, no sole passes 10°, no foot lifts above 9 cm. What
-is left is mostly the upper arm grazing the chest by about a centimetre, and the
-unresolved crossings above, where an arm goes through the body for a moment — up to
-10 cm on the tutorial clip.
+standing pose, left out; the dance alone). 4.2.0 is counted at the video's frames, 4.3.0
+at every pose the slowed robot passes through, grouped by the video frame it falls in —
+the stricter count:
+
+| clip | 4.2.0: frames touching (deeper than 1 cm) | 4.3.0: frames touching (deeper than 1 cm) |
+|---|---|---|
+| reference, 300 frames | 78 (63) | 14 (4) |
+| dance tutorial, 845 | 343 (183) | 51 (31) |
+| third clip, 1307 | 297 (187) | 74 (9) |
+
+The standing moves touch nothing. No joint passes 3.0 rad/s; no sole passes 10° (4.2.0:
+up to 39°, 27° and 85°); no foot lifts more than 10.5 cm above the other. What is left
+is mostly the upper arm grazing the chest by about a centimetre, and the unresolved
+crossings above, where an arm goes through the body for a moment — up to 10 cm on the
+tutorial clip. The `--check` below is a different count: Unitree's MJCF with its rubber
+hands, every robot frame, and pairs next to each other at the shoulder included.
 
 **What it is not.** This is kinematics: joint angles, not torques; nothing here knows
 the robot's mass, balance or contact forces, and nothing connects to a robot. A pose
@@ -379,14 +386,14 @@ BeyondMimic, ASAP or Isaac Lab's tracking tasks).
 
 ```console
 $ alchemypose retarget dance.mp4 --npz dance_g1.npz --csv dance_g1.csv --check
-893 frames at 30 fps · median miss 2.9 cm · peak 3.0 rad/s (left_wrist_roll_joint) · slowed 2.61x (local, up to 6.7x) · root fixed · stands 1.5 s in, 2.2 s out
+910 frames at 30 fps · median miss 2.9 cm · peak 3.0 rad/s (left_wrist_roll_joint) · slowed 2.67x (local, up to 6.1x) · root fixed · stands 1.5 s in, 2.2 s out
 Wrote dance_g1.npz
 Wrote dance_g1.csv
 BeyondMimic: python scripts/csv_to_npz.py --input_file dance_g1.csv --input_fps 30 --output_name dance_g1 --headless
-893 frames played through MuJoCo (kinematics only)
+910 frames played through MuJoCo (kinematics only)
   link positions vs this package's FK: worst 0.001 mm
   lowest point: -0.2 cm; frames >1 cm under the floor: 0
-  frames with self-contact: 67 (e.g. right_shoulder_roll_link / torso_link)
+  frames with self-contact: 76 (e.g. right_shoulder_roll_link / torso_link)
   joint samples outside the MJCF's ranges: 0
 ```
 
@@ -719,9 +726,9 @@ QT_QPA_PLATFORM=offscreen pytest tests/gui -m gui
 pytest tests/integration -m models    # skipped unless weights are cached
 ```
 
-At the time of writing that is 754 tests. On a machine with the weights cached they
+At the time of writing that is 759 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-752 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
+757 passed and 2 skipped. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
 weights the same Linux run reports 739 passed and 15 skipped (the extra two parse the

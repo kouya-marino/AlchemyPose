@@ -53,7 +53,7 @@ class TransportBar(QWidget):
         self.slider.valueChanged.connect(self.position_changed.emit)
 
         self.time_label = QLabel(format_time(0.0))
-        self.time_label.setMinimumWidth(150)
+        self.time_label.setMinimumWidth(320)
         self.time_label.setStyleSheet(f"color: {theme.TEXT_DIM};")
 
         self.analysis_label = QLabel("")
@@ -185,9 +185,15 @@ class TransportBar(QWidget):
             span = max(1, int(round(self._fps / 6)))
             a, b = max(self._lead, index - span), min(end - self._tail, index + span)
             pace = (int(self._map[b]) - int(self._map[a])) / max(1, b - a)
-            where = f"frame {frame}" + (f" · clip at {pace:.2g}×" if pace < 0.95 else "")
-        robot = f"G1 {format_time(index / self._fps)} / {format_time(end / self._fps)}"
-        self.time_label.setText(f"{format_time(frame / self._fps)} / {clip_total}  ·  {robot}  ·  {where}")
+            where = f"clip at {pace:.2g}×" if pace < 0.95 else "clip at 1×"
+        self.time_label.setText(
+            f"{format_time(frame / self._fps)}  ·  G1 {format_time(index / self._fps)} / "
+            f"{format_time(end / self._fps)}  ·  {where}"
+        )
+        self.time_label.setToolTip(
+            f"Clip time {format_time(frame / self._fps)} of {clip_total} (frame {frame}); the G1's own time on the "
+            "right — the clip is slowed where the robot cannot keep up with the dancer"
+        )
 
     def _on_play_toggled(self, playing: bool) -> None:
         self.play_button.setText("Pause" if playing else "Play")

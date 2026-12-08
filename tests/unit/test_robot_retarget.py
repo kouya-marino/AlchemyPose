@@ -650,3 +650,63 @@ def test_each_frame_records_where_the_solve_aimed_and_the_dancer_beside_it() -> 
     human = motion.human[2]
     assert np.linalg.norm((human[rt.L_HIP] + human[rt.R_HIP]) / 2) < 1e-6, "hips' midpoint at the origin"
     assert np.isnan(human[30]).all(), "keypoints with no confidence are left out"
+
+
+def test_a_foot_raised_too_high_is_brought_down_to_the_lift_limit_without_turning_the_hip() -> None:
+    q = np.zeros(29)
+    hip, knee = G1.index("left_hip_pitch_joint"), G1.index("left_knee_joint")
+    q[hip], q[knee] = -1.6, 1.6                      # thigh well up, shin hanging: the foot 25+ cm up
+    q[G1.index("left_ankle_pitch_joint")] = 0.0
+    assert RETARGET.feet(q)[2] > rt.FOOT_LIFT_MAX_M + 0.05
+    settled = RETARGET.settle(q)
+    assert RETARGET.feet(settled)[2] <= rt.FOOT_LIFT_MAX_M + 1e-3
+    assert max(RETARGET.feet(settled)[:2]) <= rt.FOOT_TILT_MAX_DEG + 1e-6
+    for name in ("left_hip_yaw_joint", "right_hip_yaw_joint"):
+        assert settled[G1.index(name)] == q[G1.index(name)], "the foot's heading is left alone"
+
+
+def test_the_solve_keeps_a_kicking_dancers_foot_within_the_lift_limit() -> None:
+    standing, scores = _standing()
+    kp = standing.copy()
+    kp[rt.L_KNEE] = kp[rt.L_HIP] + np.array([0.45, 0.0, 0.0])          # thigh straight out in front
+    kp[rt.L_ANKLE] = kp[rt.L_KNEE] + np.array([0.0, 0.0, -0.1])
+    for toe in (rt.L_BIG_TOE, rt.L_SMALL_TOE):
+        kp[toe] = kp[rt.L_ANKLE] + np.array([0.15, 0.0, -0.05])
+    kp[rt.L_HEEL] = kp[rt.L_ANKLE] + np.array([-0.05, 0.0, -0.05])
+    q = np.zeros(29)
+    for _ in range(5):
+        q, _ = RETARGET.solve(kp, scores, q)
+    assert RETARGET.feet(RETARGET.settle(q))[2] <= rt.FOOT_LIFT_MAX_M + 1e-3
+
+
+def test_the_dense_path_keeps_the_clip_frames_and_clears_the_poses_between() -> None:
+    """An arm swung from in front to behind: the straight line between takes the forearm 2.9 cm into the hip."""
+    forward = _left_arm(shoulder_pitch=-1.4, shoulder_roll=-0.2, shoulder_yaw=0.5, elbow=0.5)
+    back = _left_arm(shoulder_pitch=1.0, shoulder_roll=-0.2, shoulder_yaw=0.5, elbow=0.5)
+    assert max(RETARGET.intrusion(forward + t * (back - forward)) for t in np.linspace(0, 1, 11)) > 0.02
+    q = np.array([forward, back])
+    motion = RobotMotion(G1.joint_names, np.array([0.0, 1 / 30]), q, np.tile(np.eye(3), (2, 1, 1)),
+                         np.full(2, 0.75), np.ones(2, dtype=bool), np.zeros(2), np.eye(3))
+    path = RETARGET.dense_path(motion)
+    assert len(path.q) > 2 and path.extras["clip_fps"] == pytest.approx(30.0)
+    assert path.q[0] == pytest.approx(forward) and path.q[-1] == pytest.approx(back), "clip frames as they were"
+    assert path.clip_time[0] == 0.0 and path.clip_time[-1] == pytest.approx(1 / 30)
+    assert np.all(np.diff(path.clip_time) > 0)
+    assert np.abs(np.diff(path.q, axis=0)).max() <= 2 * rt.DENSE_STEP_RAD + 1e-9
+    assert path.extras["crossings"] == 0
+    assert max(RETARGET.intrusion(x) for x in path.q[1:-1]) <= rt.CLEARANCE_M, "nothing between them in the body"
+
+
+def test_a_crossing_with_no_smooth_way_round_is_counted_and_left_straight() -> None:
+    a, b = _left_arm(elbow=0.3), _left_arm(elbow=1.3)
+    motion = RobotMotion(G1.joint_names, np.array([0.0, 1 / 30]), np.array([a, b]), np.tile(np.eye(3), (2, 1, 1)),
+                         np.full(2, 0.75), np.ones(2, dtype=bool), np.zeros(2), np.eye(3))
+
+    class Jumpy(Retargeter):
+        def settle(self, q: np.ndarray) -> np.ndarray:            # pushes some poses far away
+            return q + (0.5 if q[G1.index("left_elbow_joint")] > 0.8 else 0.0)
+
+    path = Jumpy(G1).dense_path(motion)
+    assert path.extras["crossings"] == 1
+    straight = a + np.outer(np.linspace(0, 1, len(path.q)), b - a)
+    assert path.q == pytest.approx(straight), "the straight line, not a jump to slow down for"

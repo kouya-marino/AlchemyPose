@@ -22,8 +22,8 @@ its feet stay steady.
   dancer moves faster, the clip is stretched until no joint is over the limit, and
   in the window the video is slowed with it: the timeline is the robot's, and the
   time label shows the clip's clock, the G1's, and how slowly the clip runs there.
-  *Slow fast moments* (default) stretches only where needed, eased over a quarter
-  second; *slow whole clip* stretches evenly. The limit and the choice sit above
+  *Where fast* (default) stretches only where needed, eased over a quarter second;
+  *whole clip* stretches evenly. The limit and the choice sit above
   the robot panel; changing them re-times at once. New module `robot.timing`
   (`speed_caps`, `fit_speed`, `stretch_motion`, `clip_frames`).
 - **The poses between frames.** Slowed, the robot passes through every pose
@@ -56,8 +56,9 @@ its feet stay steady.
 - `build_reference(slowdown="auto")` now fits the speed limit (`max_speed`, default
   3.0 rad/s) as well as the motor budget, locally by default (`stretch="local"`).
   The window's export uses the window's limit.
-- The robot's motion in the window, and the default export, are 2.6–4× longer than
-  the dance on the three clips measured, at 3.0 rad/s.
+- The robot's motion in the window, and the default export, are 2.7–4.1× longer than
+  the dance on the three clips measured, at 3.0 rad/s. `--max-speed 0` keeps the
+  clip's pace (motor budget only).
 - `speed_report` takes `max_speed`; `SpeedReport` gains `allowed` and `max_speed`.
 - `robot.stand`'s moves take `max_speed` and a `settle` function; they are kept
   within the same limits as the dance and slowed where that needs it.
@@ -67,13 +68,15 @@ its feet stay steady.
 
 ### Measured
 
-On three clips, with Unitree's Inspire-hand model in MuJoCo: self-contact from 78
-of 300 frames to 14 of 300 clip steps (reference clip), 352/845 to 53/845 (a dance
-tutorial), 300/1307 to 74/1307; none in the standing moves. Peak joint speed 3.0
-rad/s; soles within 10° (from up to 39°, 27° and 85°); feet lift at most 10.5 cm.
-Median miss per clip frame 2.9, 4.6 and 3.2 cm (from 2.75, 4.53, 3.09). Still open:
-upper arm grazing the chest by about 1 cm, and unresolved crossings — 2, 31 and 11
-steps, up to 10 cm deep for a moment on the tutorial clip.
+On three clips, dance alone, with Unitree's Inspire-hand model in MuJoCo (4.2.0 at
+its frames; 4.3.0 at every pose passed through, by video frame): frames touching
+78 → 14 of 300 (deeper than 1 cm: 63 → 4) on the reference clip, 343 → 51 of 845
+(183 → 31) on a dance tutorial, 297 → 74 of 1307 (187 → 9) on a third; none in the
+standing moves. Peak joint speed 3.0 rad/s; soles within 10° (from up to 39°, 27°
+and 85°); feet lift at most 10.5 cm. Median miss per clip frame 2.9, 4.6 and 3.2 cm
+(from 2.75, 4.53, 3.09). Still open: the upper arm grazing the chest by about 1 cm,
+and unresolved crossings — 1, 34 and 10 steps, up to 10 cm deep for a moment on the
+tutorial clip.
 
 ## [4.2.0] — 2026-12-08
 

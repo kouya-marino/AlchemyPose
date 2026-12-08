@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 
-from alchemypose.robot.retarget import RobotMotion
+from alchemypose.robot.retarget import RobotMotion, settle_along
 from alchemypose.robot.timing import DEFAULT_BUDGET, speed_caps, stretch_factors, warp
 
 F64 = NDArray[np.float64]
@@ -101,14 +101,8 @@ def _move(
     frames = q_from + np.outer(min_jerk(count), q_to - q_from)
     if settle is None:
         return frames
-    # In order, each from the last one's correction faded out towards the
-    # end, so neighbouring frames are pushed the same way round.
-    correction = np.zeros(len(q_from))
-    for k in range(count):
-        left = count - k
-        settled = settle(frames[k] + correction * (left - 1) / left)
-        correction = settled - frames[k]
-        frames[k] = settled
+    # In order, so neighbouring frames are pushed the same way round.
+    frames = settle_along(settle, frames, float(caps.min()) / fps)
     path = np.vstack([q_from, frames])
     times = np.arange(len(path)) / fps
     factors = stretch_factors(path, times, caps, "local")

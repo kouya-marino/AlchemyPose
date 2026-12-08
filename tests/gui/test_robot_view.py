@@ -161,3 +161,24 @@ def test_g1_export_needs_a_motion_and_then_writes_a_reference(qtbot, reporter, t
     assert int((~written.standing).sum()) == count, "every frame of the clip, plus standing up and back"
     assert written.standing[0] and written.standing[-1]
     assert np.loadtxt(tmp_path / "m.csv", delimiter=",").shape == (written.frames, 36)
+
+
+def test_a_limit_changed_while_retargeting_applies_to_the_result() -> None:
+    from alchemypose.gui.robot import RobotController, timed
+    from alchemypose.robot.retarget import Retargeter, RobotMotion
+
+    count = 31
+    q = np.zeros((count, 29))
+    q[:, G1.index("left_elbow_joint")] = np.r_[np.zeros(15), np.linspace(0, 1.2, 4), np.full(12, 1.2)]
+    dance = RobotMotion(G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
+                        np.full(count, 0.8), np.ones(count, dtype=bool), np.zeros(count), np.eye(3))
+    retargeter = Retargeter(G1, trajectory_sigma=0.0)
+    path = retargeter.dense_path(dance)
+    controller = RobotController()
+    controller.robot = G1
+    controller._generation = 1
+    controller.max_speed = 1.0                              # changed after the run started at 3.0
+    controller._on_retargeted(timed(path, retargeter, 3.0, "local"), (dance, path, 3.0, "local"), retargeter, 1)
+    assert controller.motion is not None
+    steps = np.abs(np.diff(controller.motion.q, axis=0)).max(axis=1) * 30.0
+    assert steps.max() <= 1.0 * 1.01, "timed at the limit set now, not the one it started with"

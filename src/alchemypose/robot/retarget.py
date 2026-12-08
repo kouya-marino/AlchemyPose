@@ -1006,26 +1006,9 @@ class Retargeter:
             lowest.append(min(float((pose @ np.append(c, 1.0))[2]) for c in SOLE_CORNERS))
         return tilts[0], tilts[1], abs(lowest[0] - lowest[1])
 
-    def settle_path(self, frames: F64, end: F64 | None = None) -> F64:
-        """``frames`` settled in order, each starting from the last one's correction.
-
-        Settled one by one, neighbouring poses can be pushed out of the body
-        different ways — a hand one way round a hip and the next the other —
-        and the robot would have to jump between them. Started from the
-        previous frame's correction, the path stays on one side. The
-        correction carried is faded out towards ``end``, if there is a pose
-        the path must reach as it is.
-        """
-        out = np.array(frames, dtype=np.float64, copy=True)
-        correction = np.zeros(out.shape[1])
-        count = len(out)
-        for k in range(count):
-            left = count - k if end is not None else count + 1
-            seed = out[k] + correction * (left - 1) / max(left, 1)
-            settled = self.settle(seed)
-            correction = settled - out[k]
-            out[k] = settled
-        return out
+    def settle_path(self, frames: F64, end: F64 | None = None, rate: float = DENSE_STEP_RAD) -> F64:
+        """``frames`` settled in order (see ``settle_along``); ``end``: the pose the path must reach as it is."""
+        return settle_along(self.settle, frames, rate, end is not None)
 
     def dense_path(self, motion: RobotMotion, step: float = DENSE_STEP_RAD) -> RobotMotion:
         """``motion`` with every step larger than ``step`` split into settled sub-frames, at fractional clip times.
@@ -1260,6 +1243,33 @@ def limit_speed(q: F64, valid: NDArray[np.bool_], times: F64, speed: F64, joints
                 out[t] = np.where(joints, out[previous], out[t])
         if valid[t]:
             previous = t
+    return out
+
+
+def settle_along(settle: Callable[[F64], F64], frames: F64, rate: float, ends_fixed: bool = True) -> F64:
+    """``frames`` — a path — passed through ``settle`` in order, the correction carried from one to the next.
+
+    Settled one by one, neighbouring poses can be pushed out of the body
+    different ways — a hand one way round a hip and the next the other — and
+    the robot would have to jump between them. Each frame starts instead from
+    the last one's correction, so the path stays on one side; and the
+    correction relaxes by at most ``rate`` (radians, any joint) a frame, so an
+    arm that has gone round the body comes back gradually once it is past,
+    not all at once. With ``ends_fixed`` the path must arrive at its next pose
+    as it is, so the correction is also held to what can still relax in the
+    frames left.
+    """
+    out = np.array(frames, dtype=np.float64, copy=True)
+    correction = np.zeros(out.shape[1])
+    count = len(out)
+    for k in range(count):
+        relaxed = correction - np.clip(correction, -rate, rate)
+        if ends_fixed:
+            room = rate * (count - k)
+            relaxed = np.clip(relaxed, -room, room)
+        settled = settle(out[k] + relaxed)
+        correction = settled - out[k]
+        out[k] = settled
     return out
 
 

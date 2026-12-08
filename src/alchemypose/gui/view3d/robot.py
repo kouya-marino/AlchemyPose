@@ -177,10 +177,11 @@ class RobotView(QWidget):
             "'motors' (0): only half of each motor's rated speed."
         )
         self.stretch_box = QComboBox()
-        self.stretch_box.addItem("slow fast moments", "local")
-        self.stretch_box.addItem("slow whole clip", "even")
+        self.stretch_box.addItem("where fast", "local")
+        self.stretch_box.addItem("whole clip", "even")
         self.stretch_box.setToolTip(
-            "Slow only where the robot cannot keep up, or the whole clip evenly (keeps its rhythm, runs longer)"
+            "Slow the clip only where the robot cannot keep up (where fast), or all of it evenly (whole clip:\n"
+            "keeps its rhythm, runs longer)"
         )
         self.speed_box.valueChanged.connect(self._emit_timing)
         self.stretch_box.currentIndexChanged.connect(self._emit_timing)
@@ -237,7 +238,7 @@ class RobotView(QWidget):
         bar.addWidget(self.human_box)
         bar.addWidget(self.target_box)
         bar.addStretch(1)
-        limit = QLabel("Speed limit")
+        limit = QLabel("Speed")
         limit.setStyleSheet(f"color: {theme.TEXT_DIM};")
         bar.addWidget(limit)
         bar.addWidget(self.speed_box)
