@@ -12,3 +12,7 @@ class WeightsError(AlchemyPoseError):
 
 class InferenceError(AlchemyPoseError):
     """A model ran but could not produce a usable result."""
+
+
+class TrainingAssetError(AlchemyPoseError, ValueError):
+    """A training URDF (or a motion meant for it) does not have the joints and bodies a trainer expects."""

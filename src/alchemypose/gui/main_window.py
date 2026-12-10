@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from alchemypose import __version__
 from alchemypose.core.presets import matching_preset, selection_for
 from alchemypose.core.schema import KeypointSelection, PoseResult
-from alchemypose.errors import AlchemyPoseError
+from alchemypose.errors import AlchemyPoseError, TrainingAssetError
 from alchemypose.gui import theme
 from alchemypose.gui.reporting import DialogReporter, Reporter
 from alchemypose.inference import weights
@@ -62,7 +62,16 @@ EXPORT_KINDS: tuple[tuple[str, str, str], ...] = (
     ("3D motion as glTF…", "glb", "glTF binary (*.glb)"),
     ("G1 motion (.npz)…", "g1.npz", "G1 reference motion (*.npz)"),
     ("G1 motion as Unitree CSV…", "g1.csv", "CSV (*.csv)"),
+    ("G1 motion for BeyondMimic (.npz)…", "bm.npz", "BeyondMimic training motion (*.npz)"),
 )
+
+
+def ask_training_urdf(parent: QWidget) -> Path | None:
+    """A file dialog for the training URDF (the G1 the policy is trained on)."""
+    name, _ = QFileDialog.getOpenFileName(
+        parent, "The URDF the policy is trained on (e.g. the G1 with Inspire hands)", "", "URDF (*.urdf)"
+    )
+    return Path(name) if name else None
 
 
 def default_engine_factory(preset: str = DEFAULT_PRESET) -> PoseEngine:
@@ -205,6 +214,9 @@ class MainWindow(QMainWindow):
         self._person: int | None = None
         self._confidence_threshold = DEFAULT_CONFIDENCE_THRESHOLD
         self.save_prompt: SavePrompt = save_prompt or DialogSavePrompt()
+        #: Asks which URDF a BeyondMimic policy is trained on (``None``: cancelled).
+        self.training_urdf_prompt: Callable[[QWidget], Path | None] = ask_training_urdf
+        self._training_urdf: Path | None = None
 
         self.canvas = PoseCanvas()
         self.canvas_overlay = PoseOverlay(self.canvas)
@@ -605,6 +617,14 @@ class MainWindow(QMainWindow):
         if write is None:
             self.set_status("Nothing to export yet — open an image first.")
             return
+        if suffix == "bm.npz":
+            # Which robot the policy is trained on decides the bodies and their
+            # centres of mass; there is no default (the app has no settings
+            # store to remember it in, so it is asked each time).
+            urdf = self.training_urdf_prompt(self)
+            if urdf is None:
+                return
+            self._training_urdf = urdf
 
         path = self.save_prompt.ask(self, "Export", f"{self._export_stem()}.{suffix}", file_filter)
         if path is None:
@@ -627,7 +647,7 @@ class MainWindow(QMainWindow):
         """
         from alchemypose.gui.export import export_csv, export_glb, export_json, export_png
 
-        if suffix in ("g1.npz", "g1.csv"):
+        if suffix in ("g1.npz", "g1.csv", "bm.npz"):
             return self._g1_writer(suffix)
 
         if suffix == "png":
@@ -670,6 +690,10 @@ class MainWindow(QMainWindow):
             )
             if suffix == "g1.npz":
                 export.save_npz(reference, path)
+            elif suffix == "bm.npz":
+                if self._training_urdf is None:
+                    raise TrainingAssetError("no training URDF was chosen for the BeyondMimic export")
+                export.save_beyondmimic_npz(reference, self._training_urdf, path)
             else:
                 path.write_text(export.unitree_csv(reference))
 

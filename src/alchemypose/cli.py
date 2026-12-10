@@ -419,6 +419,14 @@ def retarget(
     path: Path = typer.Argument(..., help="Video to put on the Unitree G1."),
     npz_out: Path | None = typer.Option(None, "--npz", help="Write the reference motion as .npz (named arrays)."),
     csv_out: Path | None = typer.Option(None, "--csv", help="Also write Unitree's 36-column CSV (quaternion xyzw)."),
+    bm_out: Path | None = typer.Option(
+        None, "--beyondmimic", help="Also write BeyondMimic's training .npz (for train.py --motion_file). "
+        "Needs --training-urdf.",
+    ),
+    training_urdf: Path | None = typer.Option(
+        None, "--training-urdf", help="The URDF the policy is trained on (e.g. the G1 with Inspire hands): "
+        "its bodies and centres of mass are what --beyondmimic writes.",
+    ),
     track: int = typer.Option(0, help="Which tracked person: 0 is whoever is on screen longest."),
     root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
     slow: str = typer.Option("auto", help="Slow-down factor, or 'auto' to fit the speed limit (--max-speed)."),
@@ -458,10 +466,22 @@ def retarget(
         raise _fail("--slow must be a number of at least 1, or auto.") from None
     if not isinstance(slowdown, str) and slowdown < 1.0:
         raise _fail("--slow must be at least 1 (it slows the motion down).")
-    if npz_out is None and csv_out is None:
-        raise _fail("nothing to write: give --npz and/or --csv.")
+    if npz_out is None and csv_out is None and bm_out is None:
+        raise _fail("nothing to write: give --npz, --csv and/or --beyondmimic.")
+    if bm_out is not None and training_urdf is None:
+        # No fallback to the pinned model: it has no Inspire hands, so its
+        # centres of mass, and every hand velocity, would be silently wrong.
+        raise _fail("--beyondmimic needs --training-urdf: the URDF the policy is trained on.")
     npz_out = _checked_output(npz_out, "--npz")
     csv_out = _checked_output(csv_out, "--csv")
+    bm_out = _checked_output(bm_out, "--beyondmimic")
+    if bm_out is not None and training_urdf is not None:
+        from alchemypose.robot.bodies import load_training_asset
+
+        try:
+            load_training_asset(training_urdf)               # refused now, before the analysis
+        except AlchemyPoseError as exc:
+            raise _fail(str(exc)) from exc
 
     import numpy as np
 
@@ -513,6 +533,13 @@ def retarget(
         csv_out.write_text(export.unitree_csv(reference))
         typer.echo(f"Wrote {csv_out}")
         typer.echo(f"BeyondMimic: {export.beyondmimic_hint(csv_out, reference)}", err=True)
+    if bm_out is not None and training_urdf is not None:
+        try:
+            export.save_beyondmimic_npz(reference, training_urdf, bm_out)
+        except AlchemyPoseError as exc:
+            raise _fail(str(exc)) from exc
+        typer.echo(f"Wrote {bm_out}")
+        typer.echo(f"BeyondMimic: train.py --motion_file {bm_out}", err=True)
     if run_check:
         try:
             from alchemypose.robot.simcheck import check

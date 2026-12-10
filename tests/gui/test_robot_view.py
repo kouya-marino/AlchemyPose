@@ -182,3 +182,32 @@ def test_a_limit_changed_while_retargeting_applies_to_the_result() -> None:
     assert controller.motion is not None
     steps = np.abs(np.diff(controller.motion.q, axis=0)).max(axis=1) * 30.0
     assert steps.max() <= 1.0 * 1.01, "timed at the limit set now, not the one it started with"
+
+
+def test_the_beyondmimic_export_asks_for_the_training_urdf_and_writes_its_bodies(qtbot, reporter, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.gui.main_window import EXPORT_KINDS, MainWindow
+    from alchemypose.robot.retarget import Retargeter, RobotMotion
+
+    assert ("bm.npz" in [suffix for _label, suffix, _filter in EXPORT_KINDS])
+    window = MainWindow(reporter=reporter, engine_factory=lambda: None)  # type: ignore[arg-type,return-value]
+    qtbot.addWidget(window)
+    count = 10
+    q = np.zeros((count, 29))
+    window.robot.robot = G1
+    window.robot.dance = RobotMotion(
+        G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
+        np.full(count, Retargeter(G1).sole_height(q[0], np.eye(3))), np.ones(count, dtype=bool), np.zeros(count),
+        np.eye(3),
+    )
+    asked: list[bool] = []
+    window.training_urdf_prompt = lambda _parent: asked.append(True)  # type: ignore[assignment,func-returns-value]
+    window._export("bm.npz", "*.npz")
+    assert asked == [True] and "Wrote" not in window.status, "cancelled: nothing written"
+    urdf = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf"
+    out = tmp_path / "m.bm.npz"
+    window.training_urdf_prompt = lambda _parent: urdf  # type: ignore[assignment]
+    window.save_prompt.ask = lambda *_args: out  # type: ignore[method-assign]
+    window._export("bm.npz", "*.npz")
+    assert out.exists() and "Wrote" in window.status
+    with np.load(out) as data:
+        assert data["fps"].tolist() == [50] and data["body_quat_w"].shape[1:] == (30, 4)

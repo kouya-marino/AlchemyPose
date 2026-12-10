@@ -703,6 +703,19 @@ def test_retarget_starts_and_ends_standing_unless_told_not_to(_retarget_stubs, t
         assert len(data["clip_time"]) == len(standing)
 
 
+def test_retarget_writes_beyondmimics_training_npz_for_the_urdf_given(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    import numpy as np
+
+    urdf = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf"
+    out = tmp_path / "dance_bm.npz"
+    args = ["retarget", str(_retarget_stubs), "--beyondmimic", str(out), "--training-urdf", str(urdf)]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "train.py --motion_file" in result.stderr
+    with np.load(out) as data:
+        assert data["fps"].tolist() == [50] and data["body_lin_vel_w"].shape[1:] == (30, 3)
+
+
 def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> None:
     clip = tmp_path / "c.mp4"
     clip.write_bytes(b"x")
@@ -712,3 +725,7 @@ def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> N
     assert "--slow" in runner.invoke(app, ["retarget", str(clip), *npz, "--slow", "0.5"]).output
     assert "--stretch" in runner.invoke(app, ["retarget", str(clip), *npz, "--stretch", "fast"]).output
     assert "--hands" in runner.invoke(app, ["retarget", str(clip), *npz, "--hands", "dex3"]).output
+    bm = ["--beyondmimic", str(tmp_path / "b.npz")]
+    assert "--training-urdf" in runner.invoke(app, ["retarget", str(clip), *bm]).output, "no silent fallback"
+    missing = ["--training-urdf", str(tmp_path / "x")]
+    assert "not found" in runner.invoke(app, ["retarget", str(clip), *bm, *missing]).output

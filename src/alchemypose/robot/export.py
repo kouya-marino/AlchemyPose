@@ -398,6 +398,65 @@ def unitree_csv(reference: ReferenceMotion) -> str:
     return "\n".join(",".join(f"{v:.6f}" for v in row) for row in rows) + "\n"
 
 
+def beyondmimic_arrays(reference: ReferenceMotion, training_urdf: Path) -> dict[str, NDArray[Any]]:
+    """BeyondMimic's training ``.npz``, computed with numpy (see ``robot.bodies``): every key ``train.py`` reads.
+
+    ``reference`` is the final motion — as written to the CSV, slowed, with
+    its standing lead-in and lead-out and its estimated root. It is resampled
+    to 50 Hz by the rule of BeyondMimic's ``csv_to_npz.py`` (in float64, with a
+    true slerp for the root), its joints reordered to Isaac's order, and every
+    body of ``training_urdf`` posed and given its velocity; float32 at the end.
+    Besides the keys the trainer reads — ``fps``, ``joint_pos``, ``joint_vel``,
+    ``body_pos_w``, ``body_quat_w`` (w x y z), ``body_lin_vel_w``,
+    ``body_ang_vel_w`` — it carries ``joint_names``, ``body_names`` and a JSON
+    ``metadata`` string, which the trainer ignores.
+    """
+    from alchemypose.robot import bodies
+
+    asset = bodies.load_training_asset(Path(training_urdf))
+    count = reference.frames
+    i0, i1, blend = bodies.resample_rule(count, reference.fps)
+    w = blend[:, None]
+    root_pos = (1.0 - w) * reference.root_pos[i0] + w * reference.root_pos[i1]
+    root_quat = bodies.slerp(reference.root_quat[i0], reference.root_quat[i1], blend)
+    joint_pos = (1.0 - w) * reference.joint_pos[i0] + w * reference.joint_pos[i1]
+    states = bodies.body_states(asset, root_pos, root_quat, joint_pos, list(reference.joint_names), bodies.BM_FPS)
+    nearest = np.where(blend < 0.5, i0, i1)
+    standing = reference.standing[nearest] if len(reference.standing) == count else np.zeros(len(i0), dtype=bool)
+    meta = reference.metadata
+    metadata = {
+        "generator": f"alchemypose {__version__}",
+        "kind": "BeyondMimic training motion — kinematic reference, never for direct playback on hardware",
+        "source": meta.get("source", ""),
+        "input_fps": reference.fps,
+        "input_frames": count,
+        "slowdown": meta.get("slowdown"),
+        "max_speed_rad_s": meta.get("max_speed_rad_s"),
+        "root_mode": meta.get("root_mode"),
+        "training_urdf": asset.name,
+        "training_urdf_sha256": asset.sha256,
+        "joint_order": "Isaac Lab (see joint_names)",
+        "body_order": "Isaac Lab (see body_names)",
+        "quat_order": "wxyz",
+        "body_lin_vel_w": "world velocity of each body's centre of mass",
+        "body_pos_w": "world position of each body's link frame",
+        "resampling": "csv_to_npz.py rule, float64, true slerp for the root",
+        "standing": standing.astype(int).tolist(),
+    }
+    out: dict[str, NDArray[Any]] = {"fps": np.array([bodies.BM_FPS], dtype=np.int64)}
+    for key in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w"):
+        out[key] = states[key].astype(np.float32)
+    out["joint_names"] = np.array(bodies.ISAAC_JOINT_NAMES)
+    out["body_names"] = np.array(bodies.ISAAC_BODY_NAMES)
+    out["metadata"] = np.array(json.dumps(metadata, ensure_ascii=False))
+    return out
+
+
+def save_beyondmimic_npz(reference: ReferenceMotion, training_urdf: Path, path: Path) -> None:
+    """Write ``beyondmimic_arrays`` to ``path``, for ``train.py --motion_file``. Loads without ``allow_pickle``."""
+    np.savez(path, **beyondmimic_arrays(reference, training_urdf))  # type: ignore[arg-type]
+
+
 def beyondmimic_hint(csv_path: Path, reference: ReferenceMotion) -> str:
     """The command BeyondMimic's own converter takes for this CSV. The CSV carries no frame rate; this does."""
     return (
