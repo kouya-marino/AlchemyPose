@@ -265,6 +265,9 @@ def _default(
         is_eager=True,
         callback=_version_and_exit,
     ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Log each step (analysis, retarget, loading) with its timing to the terminal."
+    ),
 ) -> None:
     """Open the window when no subcommand is given.
 
@@ -288,6 +291,10 @@ def _default(
     ``gui()`` is called rather than reimplemented so the bare command and
     ``alchemypose gui`` cannot come to mean different things.
     """
+    if verbose:
+        import logging
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     if ctx.invoked_subcommand is not None:
         return
     gui()
@@ -455,8 +462,8 @@ def retarget(
     ),
     body_model: Path | None = typer.Option(
         None, "--body-model",
-        help="Your SMPL-X model (SMPLX_NEUTRAL.npz, or its folder), for an SMPL-X motion. "
-        "Licensed by MPI; download it yourself from smpl-x.is.tue.mpg.de.",
+        help="Your SMPL-X model (SMPLX_NEUTRAL.npz, or its folder), for an SMPL-X motion; found by itself "
+        "in ALCHEMYPOSE_SMPLX_MODEL or ~/body_models/smplx/. Licensed by MPI: download it yourself.",
     ),
 ) -> None:
     """Retarget a video, or a fitted SMPL-X motion, onto the Unitree G1 and write reference motion.
@@ -468,7 +475,14 @@ def retarget(
         raise _fail(f"{path} not found.")
     smplx_input = path.suffix.lower() == ".npz"
     if smplx_input and body_model is None:
-        raise _fail("an SMPL-X motion needs --body-model: the SMPLX_NEUTRAL.npz you downloaded from MPI.")
+        from alchemypose.core.body_model import find_model
+
+        body_model = find_model()
+        if body_model is None:
+            raise _fail(
+                "an SMPL-X motion needs your SMPL-X model: --body-model PATH, ALCHEMYPOSE_SMPLX_MODEL, "
+                "or SMPLX_NEUTRAL.npz in ~/body_models/smplx/ (downloaded from MPI yourself)."
+            )
     if body_model is not None and not smplx_input:
         raise _fail("--body-model is for an SMPL-X motion (.npz); a video needs none.")
     if root not in ("fixed", "planted"):

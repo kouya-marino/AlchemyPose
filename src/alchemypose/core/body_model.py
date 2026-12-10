@@ -70,6 +70,30 @@ _MODEL_ARRAYS: dict[str, tuple[int | None, ...]] = {
 }
 
 
+#: Where ``find_model`` looks for the user's SMPL-X model, after ``ALCHEMYPOSE_SMPLX_MODEL``.
+MODEL_PLACES: tuple[str, ...] = (
+    "~/body_models/smplx/SMPLX_NEUTRAL.npz",
+    "~/body_models/SMPLX_NEUTRAL.npz",
+)
+
+
+def find_model() -> Path | None:
+    """The user's own SMPL-X model where it is usually put: ``ALCHEMYPOSE_SMPLX_MODEL``, then ``MODEL_PLACES``.
+
+    Only ever a file the user downloaded: nothing is fetched.
+    """
+    import os
+
+    named = os.environ.get("ALCHEMYPOSE_SMPLX_MODEL")
+    for place in ((named,) if named else ()) + MODEL_PLACES:
+        path = Path(place).expanduser()
+        if path.is_dir():
+            path = path / "SMPLX_NEUTRAL.npz"
+        if path.is_file():
+            return path
+    return None
+
+
 def _wholebody_index() -> dict[str, int]:
     return {name: i for i, name in enumerate(KEYPOINT_NAMES)}
 

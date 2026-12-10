@@ -19,6 +19,13 @@ pytestmark = pytest.mark.gui
 
 
 @pytest.fixture(autouse=True)
+def _no_model_of_the_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never find the developer's own SMPL-X model: these tests use the stand-in."""
+    monkeypatch.delenv("ALCHEMYPOSE_SMPLX_MODEL", raising=False)
+    monkeypatch.setattr("alchemypose.core.body_model.MODEL_PLACES", ())
+
+
+@pytest.fixture(autouse=True)
 def _private_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ALCHEMYPOSE_MODEL_DIR", str(tmp_path / "cache"))
 

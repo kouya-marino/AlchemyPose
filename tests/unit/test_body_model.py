@@ -21,6 +21,13 @@ from alchemypose.robot import retarget as rt
 from tests.support.smplx_stub import rest_joints, write_model, write_motion
 
 
+@pytest.fixture(autouse=True)
+def _no_model_of_the_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never find the developer's own SMPL-X model: these tests use the stand-in."""
+    monkeypatch.delenv("ALCHEMYPOSE_SMPLX_MODEL", raising=False)
+    monkeypatch.setattr("alchemypose.core.body_model.MODEL_PLACES", ())
+
+
 @pytest.fixture
 def model(tmp_path: Path) -> bm.BodyModel:
     return bm.BodyModel.load(write_model(tmp_path / "SMPLX_NEUTRAL.npz"))
@@ -187,3 +194,31 @@ def test_a_fitted_body_is_turned_to_face_forward() -> None:
     turned = (bm.facing_world(points) @ points[0].T).T
     left = turned[at["left_hip"]] - turned[at["right_hip"]]
     assert left[1] > 0.19 and abs(left[0]) < 1e-9, "after turning, the body's left is +y, so it faces +x"
+
+
+def test_the_users_model_is_found_where_it_is_usually_put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert bm.find_model() is None, "nothing named, nothing in the usual places: not found (never fetched)"
+    folder = tmp_path / "body_models" / "smplx"
+    folder.mkdir(parents=True)
+    write_model(folder / "SMPLX_NEUTRAL.npz")
+    monkeypatch.setattr("alchemypose.core.body_model.MODEL_PLACES", (str(folder / "SMPLX_NEUTRAL.npz"),))
+    assert bm.find_model() == folder / "SMPLX_NEUTRAL.npz"
+    elsewhere = tmp_path / "mine"
+    elsewhere.mkdir()
+    write_model(elsewhere / "SMPLX_NEUTRAL.npz")
+    monkeypatch.setenv("ALCHEMYPOSE_SMPLX_MODEL", str(elsewhere))           # a folder will do
+    assert bm.find_model() == elsewhere / "SMPLX_NEUTRAL.npz"
+
+
+def test_the_cli_finds_the_model_by_itself(
+    model: bm.BodyModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alchemypose.robot import assets
+
+    monkeypatch.setattr(assets, "ensure_g1", lambda progress=None: Path(__file__).resolve().parents[1] / "fixtures"
+                        / "unitree_g1")
+    monkeypatch.setenv("ALCHEMYPOSE_SMPLX_MODEL", str(tmp_path / "SMPLX_NEUTRAL.npz"))
+    out = tmp_path / "found.npz"
+    result = CliRunner().invoke(app, ["retarget", str(write_motion(tmp_path / "d.npz", frames=20)), "--npz", str(out)])
+    assert result.exit_code == 0, result.output
+    assert out.exists()

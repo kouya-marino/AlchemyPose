@@ -299,6 +299,10 @@ class MainWindow(QMainWindow):
 
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        from alchemypose.gui.progress import JobProgress
+
+        self.progress = JobProgress(self, self.set_status)
+        self._status.addPermanentWidget(self.progress.bar)
         self.set_status("Ready.")
 
         self._build_toolbar()
@@ -560,9 +564,12 @@ class MainWindow(QMainWindow):
             self.set_status("The G1 needs 3D keypoints — switching to the 3D preset.")
             self.set_preset("3d")
         self.robot_view.show_message("Loading the Unitree G1 ...")
+        self.progress.start("Loading the Unitree G1")
         self.robot.load_model()
 
     def _on_robot_model(self, robot: object, meshes: object) -> None:
+        if self.progress.active == "Loading the Unitree G1":
+            self.progress.finish()
         if not self.robot_view.loaded:
             self.robot_view.load(robot, meshes)  # type: ignore[arg-type]
         self._retarget_current()
@@ -598,7 +605,7 @@ class MainWindow(QMainWindow):
                 self.robot.retarget((tracked,), self._robot_track())
 
     def _on_robot_progress(self, done: int, total: int) -> None:
-        self.set_status(f"Retargeting to the G1 · {done}/{total} frames ...")
+        self.progress.update("Retargeting to the G1", done, total)
 
     def _on_robot_motion(self, motion: object, report: object) -> None:
         from alchemypose.robot.retarget import RobotMotion, SpeedReport
@@ -607,6 +614,7 @@ class MainWindow(QMainWindow):
         import numpy as np
 
         error_cm = float(np.nanmedian(motion.error)) * 100 if motion.valid.any() else float("nan")
+        self.progress.finish(f"{len(motion.q)} frames, median miss {error_cm:.1f} cm")
         if len(motion.q) == 1:
             self.set_status(f"G1 · posed from person {motion.track_id + 1} · miss {error_cm:.1f} cm")
             self._pose_robot(0)
@@ -637,6 +645,7 @@ class MainWindow(QMainWindow):
         self.transport.set_timeline(timeline, pad.lead, pad.tail, self.video.index)
 
     def _on_robot_failed(self, message: str) -> None:
+        self.progress.finish(f"failed: {message}")
         self.robot_view.show_message(message)
         self.set_status("G1 unavailable.")
 
@@ -687,7 +696,9 @@ class MainWindow(QMainWindow):
         motion = self.body_motion_prompt(self)
         if motion is None:
             return
-        model = self._body_model_path or self.body_model_prompt(self)
+        from alchemypose.core.body_model import find_model
+
+        model = self._body_model_path or find_model() or self.body_model_prompt(self)
         if model is None:
             return
         self._body_model_path = model
@@ -700,13 +711,15 @@ class MainWindow(QMainWindow):
                 person = next((p for p in frame.people if p.track_id == 0), None)
                 if person is not None and person.keypoints_3d is not None:
                     video[i] = person.keypoints_3d.astype(np.float64)
-        self.set_status(f"Loading the body from {motion.name} ...")
+        self.progress.start(f"Loading the body from {motion.name}")
         self.body.load(motion, model, info.fps, video)
 
     def _on_body_ready(self, source: object) -> None:
         from alchemypose.gui.body import BodySource
 
         assert isinstance(source, BodySource)
+        fitted = f", fit {source.fit_miss_m * 100:.1f} cm RMS" if source.fit_miss_m is not None else ""
+        self.progress.finish(f"{source.count} frames{fitted}")
         self._update_body_actions()
         info = self.video.info
         frames = info.frame_count if info is not None else source.count
@@ -722,6 +735,7 @@ class MainWindow(QMainWindow):
             self._retarget_current()
 
     def _on_body_failed(self, message: str) -> None:
+        self.progress.finish(f"failed: {message}")
         self._update_body_actions()
         self.set_status(f"Body not loaded: {message}")
 
@@ -1026,9 +1040,10 @@ class MainWindow(QMainWindow):
     def _on_video_progress(self, done: int, total: int) -> None:
         self.transport.set_analysis_progress(done, total)
         if self.video.analysing:
-            self.set_status(f"Analysing {done}/{total} frames ...")
+            self.progress.update(f"Analysing the clip ({PRESET_LABELS.get(self._preset, self._preset)})", done, total)
 
     def _on_video_analysed(self, result: PoseResult, cached: bool) -> None:
+        self.progress.finish(f"{len(result.frames)} frames" + (", from the cache" if cached else ""))
         tracks = self.video.track_count
         self.people.set_people(tracks)
         noun = "person" if tracks == 1 else "people"
@@ -1037,6 +1052,7 @@ class MainWindow(QMainWindow):
         self._retarget_current()
 
     def _on_video_failed(self, message: str) -> None:
+        self.progress.finish(f"failed: {message}")
         self.reporter.error("Video analysis failed", message)
         self.set_status("Video analysis failed.")
 
