@@ -23,7 +23,14 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from alchemypose.core.schema import PoseFrame
-from alchemypose.robot.retarget import TARGET_NAMES, Retargeter, RobotMotion, SpeedReport, speed_report
+from alchemypose.robot.retarget import (
+    FOOT_LIFT_MAX_M,
+    TARGET_NAMES,
+    Retargeter,
+    RobotMotion,
+    SpeedReport,
+    speed_report,
+)
 from alchemypose.robot.stand import Padding, with_stand
 from alchemypose.robot.timing import DEFAULT_MAX_SPEED, Stretch, clip_frames, fit_speed, speed_caps
 from alchemypose.robot.urdf import Robot
@@ -57,6 +64,8 @@ class RobotController(QObject):
         self.max_speed: float | None = DEFAULT_MAX_SPEED
         self.stretch: Stretch = "local"
         self.hands = "inspire"
+        #: How far one foot may lift above the other, metres (``Retargeter.max_lift``).
+        self.max_lift = FOOT_LIFT_MAX_M
         self._retargeter: Retargeter | None = None
         #: The dance with the poses between its frames made feasible (``Retargeter.dense_path``), timed on demand.
         self._path: RobotMotion | None = None
@@ -110,11 +119,11 @@ class RobotController(QObject):
         self.padding = Padding(0, 0)
         self.timeline = None
         generation, stop = self._generation, self._stop
-        max_speed, stretch, hands = self.max_speed, self.stretch, self.hands
+        max_speed, stretch, hands, max_lift = self.max_speed, self.stretch, self.hands, self.max_lift
 
         def run() -> None:
             try:
-                retargeter = Retargeter(robot, hands=hands)
+                retargeter = Retargeter(robot, hands=hands, max_lift=max_lift)
 
                 def tick(done: int, total: int) -> None:
                     if stop.is_set():

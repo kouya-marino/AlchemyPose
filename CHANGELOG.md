@@ -9,6 +9,40 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.8.0] — 2026-12-10
+
+The feet as a dance needs them: a sole on the floor held level, a raised foot free.
+
+### Changed
+
+- **Sole tilt: 5° for a foot on the floor, none for a raised one** (was 10° for every
+  sole). `FOOT_TILT_MAX_DEG` 5, pushed from `FOOT_TILT_PUSH_DEG` 3.5; `tilt_allowance`
+  eases the limit away with a cosine as a foot rises from `FOOT_RAISED_FROM_M` (3 cm)
+  to `FOOT_RAISED_FREE_M` (8 cm) above the other, so its angle cannot jump as it leaves
+  the floor. On the women's Awa Odori clip the 10° rule held the kicking foot at its
+  limit in 58% of frames, the foot on the floor never. Across seven exports the steepest
+  sole on the floor went from 8.9-9.5° to 4.4-4.5° (one in-between frame inside an
+  unresolved crossing, which is never settled, at 7.5°). A raised foot now follows the
+  dancer, and the motion is slowed more for it: 1.37× → 1.61× (women's SMPL-X), 1.22× →
+  1.37× (men's SMPL-X), 2.01× → 2.25× (women's video).
+- **A body found beside its clip is followed by the G1** (*G1 follows the body* ticked
+  for it; untick it for the video's own 3D).
+
+### Added
+
+- **The foot-lift limit is a setting:** `Retargeter(max_lift=…)`, `retarget` and
+  `retarget-batch --max-lift CM` (default 15), and *Lift* in the G1 panel, which
+  retargets once the value has settled. The export's `foot_lift_max_m` records it, and
+  `foot_tilt_applies_to` the tilt rule. With 25 cm the women's kick reaches 21.7 cm
+  (14.4 cm at 15).
+
+### Fixed
+
+- **A raised foot held still was planted** (fitted bodies): at the top of a kick a foot
+  is still but held up, and planted it was levelled as if it stood (7% of the women's
+  kick frames). In a world with z up, a foot more than `PLANT_RAISED_M` (5 cm) above the
+  other is never planted (0%).
+
 ## [4.7.0] — 2026-12-10
 
 The fitted body in the window, and a G1 that faces forward from it.
@@ -1101,7 +1135,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.7.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.8.0...HEAD
+[4.8.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.7.0...v4.8.0
 [4.7.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.6.0...v4.7.0
 [4.6.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.5.0...v4.6.0
 [4.5.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...v4.5.0

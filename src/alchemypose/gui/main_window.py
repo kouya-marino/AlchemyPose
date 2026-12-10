@@ -356,6 +356,7 @@ class MainWindow(QMainWindow):
         self.robot.progress.connect(self._on_robot_progress)
         self.robot.motion_ready.connect(self._on_robot_motion)
         self.robot_view.timing_changed.connect(self.robot.set_timing)
+        self.robot_view.lift_changed.connect(self._on_lift_changed)
         self.robot.failed.connect(self._on_robot_failed)
         self.transport.speed_changed.connect(self.video.set_speed)
         QShortcut(QKeySequence("Space"), self, self._toggle_play)
@@ -605,6 +606,14 @@ class MainWindow(QMainWindow):
             if any(p.keypoints_3d is not None for p in tracked.people):
                 self.robot.retarget((tracked,), self._robot_track())
 
+    def _on_lift_changed(self, metres: float) -> None:
+        """A new foot-lift limit: the motion is retargeted with it (the limit is part of the solve)."""
+        if abs(metres - self.robot.max_lift) < 1e-9:
+            return
+        self.robot.max_lift = metres
+        self.set_status(f"Foot lift limit {metres * 100:.0f} cm: retargeting ...")
+        self._retarget_current()
+
     def _on_robot_progress(self, done: int, total: int) -> None:
         self.progress.update("Retargeting to the G1", done, total)
 
@@ -760,6 +769,14 @@ class MainWindow(QMainWindow):
         )
         length = "" if source.count == frames else f" · {source.count} of the clip's {frames} frames, from the first"
         how = " (found beside the clip)" if self._body_automatic else ""
+        if self._body_automatic and not self.body_follow_action.isChecked():
+            # A body saved with its clip is the one to dance from: its depth
+            # is steadier than the video's (Awa Odori: 1.6 cm median miss
+            # against 5.3). Untick *G1 follows the body* for the video's own.
+            self.body_follow_action.blockSignals(True)
+            self.body_follow_action.setChecked(True)
+            self.body_follow_action.blockSignals(False)
+            how += ", G1 follows it"
         self.set_status(f"Body · {source.path.name}{how} · {fit}{length}")
         self._body_frame = None
         self._refresh_3d()
@@ -901,11 +918,12 @@ class MainWindow(QMainWindow):
         if self.body.source is not None and self.body_follow_action.isChecked():
             source = str(self.body.source.path)          # the G1 on screen follows the fitted body
         max_speed, stretch, hands = self.robot.max_speed, self.robot.stretch, self.robot.hands
+        max_lift = self.robot.max_lift
 
         def write(path: Path) -> None:
             reference = export.build_reference(
-                motion, Retargeter(robot, hands=hands), root="fixed", slowdown="auto", max_speed=max_speed,
-                stretch=stretch, source=source,
+                motion, Retargeter(robot, hands=hands, max_lift=max_lift), root="fixed", slowdown="auto",
+                max_speed=max_speed, stretch=stretch, source=source,
             )
             if suffix == "g1.npz":
                 export.save_npz(reference, path)

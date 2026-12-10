@@ -679,7 +679,7 @@ def test_a_foot_raised_too_high_is_brought_down_to_the_lift_limit_without_turnin
     assert RETARGET.feet(q)[2] > rt.FOOT_LIFT_MAX_M + 0.05
     settled = RETARGET.settle(q)
     assert RETARGET.feet(settled)[2] <= rt.FOOT_LIFT_MAX_M + 1e-3
-    assert max(RETARGET.feet(settled)[:2]) <= rt.FOOT_TILT_MAX_DEG + 1e-6
+    assert _floor_tilts(settled) <= rt.FOOT_TILT_MAX_DEG + 1e-6, "the foot on the floor stays level"
     for name in ("left_hip_yaw_joint", "right_hip_yaw_joint"):
         assert settled[G1.index(name)] == q[G1.index(name)], "the foot's heading is left alone"
 
@@ -787,10 +787,17 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 def test_crossed_legs_are_solved_apart() -> None:
+    """Solved, then settled, as the retarget does every frame: the legs apart, and both soles level.
+
+    The solve levels a sole on the floor with its ankle alone, which, the knees
+    rolled this far in, gets it to 12 degrees; ``settle`` may use the leg.
+    """
     kp, scores = _human_from_robot(_crossed_knees())
     q, _ = RETARGET.solve(kp, scores, np.zeros(29), iterations=60)
+    q = RETARGET.settle(q)
     _centres, contacts = RETARGET._leg_contacts(G1.forward(q))
     assert all(depth <= rt.CLEARANCE_M for _a, _b, _n, depth in contacts), "the legs are not in each other"
+    assert _floor_tilts(q) <= rt.FOOT_TILT_MAX_DEG + 1e-6
 
 
 def test_legs_left_in_each_other_are_moved_apart_at_the_hips_alone() -> None:
@@ -803,3 +810,46 @@ def test_legs_left_in_each_other_are_moved_apart_at_the_hips_alone() -> None:
     assert moved and all("hip_pitch" in name or "hip_roll" in name or "ankle" in name for name in moved), moved
     left, right = G1.index("left_hip_roll_joint"), G1.index("right_hip_roll_joint")
     assert settled[left] > q[left] and settled[right] < q[right], "each leg rolled outwards, never through"
+
+
+def _floor_tilts(q: np.ndarray) -> float:
+    """The steepest tilt of a sole on the floor (within ``FOOT_RAISED_FROM_M`` of the other's height), degrees."""
+    poses = G1.forward(q)
+    lows = {
+        side: min(float((poses[f"{side}_ankle_roll_link"] @ np.append(c, 1.0))[2]) for c in rt.SOLE_CORNERS)
+        for side in ("left", "right")
+    }
+    tilts = dict(zip(("left", "right"), RETARGET.feet(q)[:2], strict=True))
+    return max(
+        (tilts[side] for side, other in (("left", "right"), ("right", "left"))
+         if lows[side] - lows[other] <= rt.FOOT_RAISED_FROM_M),
+        default=0.0,
+    )
+
+
+def test_a_sole_on_the_floor_is_held_to_five_degrees_and_a_raised_one_is_not() -> None:
+    assert rt.tilt_allowance(0.0) == pytest.approx(np.radians(5.0))
+    assert rt.tilt_allowance(rt.FOOT_RAISED_FROM_M) == pytest.approx(np.radians(5.0))
+    middle = rt.tilt_allowance((rt.FOOT_RAISED_FROM_M + rt.FOOT_RAISED_FREE_M) / 2)
+    assert middle is not None and np.radians(5.0) < middle < np.radians(90.0)
+    assert rt.tilt_allowance(rt.FOOT_RAISED_FREE_M) is None
+    heights = np.linspace(0.0, rt.FOOT_RAISED_FREE_M - 1e-6, 200)
+    allowed = np.array([rt.tilt_allowance(h) for h in heights], dtype=float)
+    assert np.all(np.diff(allowed) >= -1e-12), "eased: never tighter as the foot rises"
+    # A foot kicked back and pointed (ankle pitched 40 degrees), 13 cm up, under the lift limit: left as it is.
+    q = np.zeros(29)
+    q[G1.index("left_hip_pitch_joint")], q[G1.index("left_knee_joint")] = 0.2, 1.0
+    q[G1.index("left_ankle_pitch_joint")] = 0.7
+    assert rt.FOOT_RAISED_FREE_M < RETARGET.feet(q)[2] < rt.FOOT_LIFT_MAX_M
+    settled = RETARGET.settle(q)
+    assert settled[G1.index("left_ankle_pitch_joint")] == q[G1.index("left_ankle_pitch_joint")]
+
+
+def test_the_lift_limit_is_a_setting() -> None:
+    q = np.zeros(29)
+    q[G1.index("left_hip_pitch_joint")], q[G1.index("left_knee_joint")] = -1.6, 1.6
+    higher = Retargeter(G1, max_lift=0.30)
+    assert higher.max_lift == 0.30
+    assert higher.feet(higher.settle(q))[2] > rt.FOOT_LIFT_MAX_M + 0.05, "a 30 cm limit leaves a 25 cm lift"
+    with pytest.raises(ValueError, match="max_lift"):
+        Retargeter(G1, max_lift=0.0)

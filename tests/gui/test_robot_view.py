@@ -255,3 +255,18 @@ def test_a_urdf_that_is_not_a_training_robot_is_not_remembered(qtbot, reporter, 
     window.training_urdf_prompt = lambda _parent: wrong  # type: ignore[assignment]
     assert window._choose_training_urdf() is None
     assert settings.remembered(settings.TRAINING_URDF) is None
+
+
+def test_the_lift_limit_box_retargets_once_it_has_settled(qtbot, reporter) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.gui.main_window import MainWindow
+
+    window = MainWindow(reporter=reporter, engine_factory=lambda: None)  # type: ignore[arg-type,return-value]
+    qtbot.addWidget(window)
+    asked: list[bool] = []
+    window._retarget_current = lambda: asked.append(True)  # type: ignore[method-assign]
+    window.robot_view.lift_box.setValue(20.0)
+    window.robot_view.lift_box.setValue(25.0)                     # still changing: nothing yet
+    assert not asked
+    with qtbot.waitSignal(window.robot_view.lift_changed, timeout=3000):
+        pass
+    assert window.robot.max_lift == pytest.approx(0.25) and asked == [True], "one retarget, at the settled value"

@@ -41,7 +41,8 @@ from numpy.typing import NDArray
 
 from alchemypose import __version__
 from alchemypose.robot.retarget import (
-    FOOT_LIFT_MAX_M,
+    FOOT_RAISED_FREE_M,
+    FOOT_RAISED_FROM_M,
     FOOT_TILT_MAX_DEG,
     TRAJECTORY_SIGMA_FRAMES,
     Retargeter,
@@ -307,7 +308,11 @@ def build_reference(
         "unresolved_crossings": crossings,
         "unresolved_crossing_depth_m": crossing_depth,
         "foot_tilt_max_deg": FOOT_TILT_MAX_DEG,
-        "foot_lift_max_m": FOOT_LIFT_MAX_M,
+        "foot_tilt_applies_to": (
+            f"a foot on the floor; eased to none for a foot {FOOT_RAISED_FROM_M * 100:g}-"
+            f"{FOOT_RAISED_FREE_M * 100:g} cm above the other"
+        ),
+        "foot_lift_max_m": retargeter.max_lift,
         "trajectory_sigma_frames": TRAJECTORY_SIGMA_FRAMES,
         "track_id": motion.track_id,
         "source": source,

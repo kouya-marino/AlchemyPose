@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout,
 
 from alchemypose.gui import theme
 from alchemypose.gui.view3d.widget import gl_unavailable_reason
+from alchemypose.robot.retarget import FOOT_LIFT_MAX_M
 from alchemypose.robot.timing import DEFAULT_MAX_SPEED
 from alchemypose.robot.urdf import Robot
 
@@ -143,6 +144,8 @@ class RobotView(QWidget):
 
     #: ``(max speed in rad/s or None for the motors' budget alone, "local" | "even")``.
     timing_changed = Signal(object, str)
+    #: The foot-lift limit chosen, metres, once the box has stopped changing.
+    lift_changed = Signal(float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -183,6 +186,24 @@ class RobotView(QWidget):
             "Slow the clip only where the robot cannot keep up (where fast), or all of it evenly (whole clip:\n"
             "keeps its rhythm, runs longer)"
         )
+        self.lift_box = QDoubleSpinBox()
+        self.lift_box.setRange(5.0, 50.0)
+        self.lift_box.setSingleStep(1.0)
+        self.lift_box.setDecimals(0)
+        self.lift_box.setSuffix(" cm")
+        self.lift_box.setValue(FOOT_LIFT_MAX_M * 100)
+        self.lift_box.setToolTip(
+            "How far one foot may lift above the other. 15 cm keeps a real G1 steady; a dance with kicks\n"
+            "may need 25. Changing it retargets the clip."
+        )
+        # Retargeting takes tens of seconds: wait until the value has settled.
+        from PySide6.QtCore import QTimer
+
+        self._lift_timer = QTimer(self)
+        self._lift_timer.setSingleShot(True)
+        self._lift_timer.setInterval(800)
+        self._lift_timer.timeout.connect(lambda: self.lift_changed.emit(float(self.lift_box.value()) / 100.0))
+        self.lift_box.valueChanged.connect(lambda _v: self._lift_timer.start())
         self.speed_box.valueChanged.connect(self._emit_timing)
         self.stretch_box.currentIndexChanged.connect(self._emit_timing)
         self.robot: Robot | None = None
@@ -243,6 +264,10 @@ class RobotView(QWidget):
         bar.addWidget(limit)
         bar.addWidget(self.speed_box)
         bar.addWidget(self.stretch_box)
+        lift = QLabel("Lift")
+        lift.setStyleSheet(f"color: {theme.TEXT_DIM};")
+        bar.addWidget(lift)
+        bar.addWidget(self.lift_box)
         self._layout.addLayout(bar)
         self._layout.addWidget(view)
 
