@@ -33,8 +33,12 @@ The fitted body in the window, and a G1 that faces forward from it.
 - **`alchemypose --verbose` / `-v`**: each of those steps logged to the terminal at each
   tenth and at the end, with its time.
 - **The SMPL-X model is found by itself** (`core.body_model.find_model`): the file or
-  folder named by `ALCHEMYPOSE_SMPLX_MODEL`, or `~/body_models/smplx/SMPLX_NEUTRAL.npz`.
-  `retarget --body-model` is then optional, and the window asks only if it is in neither.
+  folder named by `ALCHEMYPOSE_SMPLX_MODEL`, `body_models/smplx/` in the working folder,
+  or `~/body_models/smplx/SMPLX_NEUTRAL.npz`. `retarget --body-model` is then optional,
+  and the window asks only if it is in none of them. `.gitignore` now ignores
+  `/body_models` (folder or link) and `*.pkl`, so a model kept in the repository is never
+  committed; the package was already built from `src/` alone (checked: no model file in
+  the wheel or the sdist).
 - `core.body_model.skin_frame`: one frame's mesh by blended joint matrices, 0.6 ms for
   SMPL-X's 10,475 vertices, the same as `skin`.
 - `gui.view3d.geometry.hips_at`, `Skeleton3DView.set_body` / `last_body`,

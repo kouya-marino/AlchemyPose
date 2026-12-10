@@ -72,6 +72,7 @@ _MODEL_ARRAYS: dict[str, tuple[int | None, ...]] = {
 
 #: Where ``find_model`` looks for the user's SMPL-X model, after ``ALCHEMYPOSE_SMPLX_MODEL``.
 MODEL_PLACES: tuple[str, ...] = (
+    "body_models/smplx/SMPLX_NEUTRAL.npz",          # in the folder you work in (this repository ignores it)
     "~/body_models/smplx/SMPLX_NEUTRAL.npz",
     "~/body_models/SMPLX_NEUTRAL.npz",
 )

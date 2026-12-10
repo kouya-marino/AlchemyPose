@@ -513,8 +513,11 @@ $ alchemypose retarget smplx.npz --body-model ~/body_models/smplx --npz dance_g1
 ```
 
 `--body-model` can be left out once the model is where it is looked for: the file (or
-folder) named by `ALCHEMYPOSE_SMPLX_MODEL`, or `~/body_models/smplx/SMPLX_NEUTRAL.npz`.
-Nothing is ever downloaded.
+folder) named by `ALCHEMYPOSE_SMPLX_MODEL`, `body_models/smplx/SMPLX_NEUTRAL.npz` in the
+folder you work in, or `~/body_models/smplx/SMPLX_NEUTRAL.npz`. Nothing is ever
+downloaded. In a clone of this repository, `body_models/` (a folder or a link to one) and
+every `.npz` and `.pkl` are ignored by git, and the package is built from `src/` alone,
+so a model kept there can be neither committed by accident nor published.
 
 The file is the `smplx.npz` PromptHMR's pipeline writes (`root_orient`, `pose_body`,
 `betas`, `trans`, `mocap_frame_rate`; one person, a gravity-aligned world with z up).
