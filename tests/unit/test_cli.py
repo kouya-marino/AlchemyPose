@@ -716,6 +716,62 @@ def test_retarget_writes_beyondmimics_training_npz_for_the_urdf_given(_retarget_
         assert data["fps"].tolist() == [50] and data["body_lin_vel_w"].shape[1:] == (30, 3)
 
 
+def test_retarget_analyses_with_the_detector_interval_asked_for(  # type: ignore[no-untyped-def]
+    _retarget_stubs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from alchemypose.inference import video as video_module
+
+    stub = video_module.cached_analysis
+    asked: list[int] = []
+
+    def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
+        asked.append(kwargs["det_interval"])
+        return stub(*args, **kwargs)
+
+    monkeypatch.setattr(video_module, "cached_analysis", recording)
+    out = tmp_path / "g1.npz"
+    for extra in ([], ["--det-interval", "3"]):
+        result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--no-stand", *extra])
+        assert result.exit_code == 0, result.output
+    assert asked == [1, 3], "every frame by default, as the analysis was measured"
+    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--det-interval", "0"])
+    assert result.exit_code != 0
+
+
+def test_retarget_batch_writes_one_result_per_video_in_a_folder(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    import numpy as np
+
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    for name in ("one.mp4", "two.mov", "notes.txt"):
+        (folder / name).write_bytes(b"stand-in")
+    out = tmp_path / "out"
+    result = runner.invoke(app, ["retarget-batch", str(folder), "--out", str(out), "--jobs", "1", "--no-stand"])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in out.iterdir()) == ["one.g1.npz", "two.g1.npz"]
+    with np.load(out / "one.g1.npz") as data:
+        assert data["joint_pos"].shape == (8, 29)
+    assert "2 of 2 clips retargeted (1 at a time)" in result.stderr
+
+
+def test_retarget_batch_refuses_what_it_cannot_do_before_starting(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    missing = runner.invoke(app, ["retarget-batch", str(tmp_path / "nope.mp4"), "--out", str(out)])
+    assert missing.exit_code != 0 and "not found" in missing.output
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert "no videos" in runner.invoke(app, ["retarget-batch", str(empty), "--out", str(out)]).output
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "dance.mp4").write_bytes(b"x")
+    (tmp_path / "b" / "dance.mp4").write_bytes(b"x")
+    clash = runner.invoke(app, ["retarget-batch", str(tmp_path / "a"), str(tmp_path / "b"), "--out", str(out)])
+    assert clash.exit_code != 0 and "same result" in clash.output
+    bad = runner.invoke(app, ["retarget-batch", str(tmp_path / "a"), "--out", str(out), "--root", "flying"])
+    assert bad.exit_code != 0 and "--root" in bad.output
+    assert not out.exists(), "nothing written"
+
+
 def test_retarget_refuses_bad_options_before_doing_anything(tmp_path: Path) -> None:
     clip = tmp_path / "c.mp4"
     clip.write_bytes(b"x")

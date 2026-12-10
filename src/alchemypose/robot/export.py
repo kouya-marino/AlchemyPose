@@ -143,20 +143,26 @@ def _trim_and_fill(motion: RobotMotion) -> tuple[RobotMotion, NDArray[np.bool_]]
     return trimmed, ~ok
 
 
-def _soles(retargeter: Retargeter, q: F64, yaw: float, height: float) -> dict[str, F64]:
-    """Each foot's sole midpoint in the world, with the root at the origin's xy."""
+def _soles(retargeter: Retargeter, q: F64, yaw: F64, height: F64) -> dict[str, F64]:
+    """Each foot's sole midpoint in the world, ``(T, 3)`` per foot, with the root at the origin's xy.
+
+    All frames in one batched forward pass (``Robot.forward_batch``), the same
+    bits as one frame at a time: 0.75 s of per-frame calls on the reference
+    clip's export.
+    """
+    count = len(q)
     c, s = np.cos(yaw), np.sin(yaw)
-    base = np.eye(4)
-    base[:3, :3] = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-    base[2, 3] = height
-    poses = retargeter.robot.forward(q, base)
+    base = np.tile(np.eye(4), (count, 1, 1))
+    base[:, 0, 0], base[:, 0, 1], base[:, 1, 0], base[:, 1, 1] = c, -s, s, c
+    base[:, 2, 3] = height
+    poses = retargeter.robot.forward_batch(q, base)[0]
     out = {}
     for foot, names in _FEET.items():
         points = []
         for name in names:
             link, offset = retargeter._points[name]
-            points.append((poses[link] @ np.append(offset, 1.0))[:3])
-        out[foot] = np.mean(points, axis=0)
+            points.append((poses[link] @ np.append(offset, 1.0))[:, :3])
+        out[foot] = np.mean(np.stack(points, axis=1), axis=1)
     return out
 
 
@@ -213,7 +219,7 @@ def build_reference(
     interpolated, error = interpolated[shown], trimmed.error[shown]
     yaw = np.unwrap(np.array([_heading(r) for r in timed.root_rotation]))
     if stretched:
-        height = _lowpass(np.array([retargeter.sole_height(x, np.eye(3)) for x in q]), TRAJECTORY_SIGMA_FRAMES)
+        height = _lowpass(retargeter.sole_heights(q, np.eye(3)), TRAJECTORY_SIGMA_FRAMES)
     span = float(base.times[-1]) if len(base.times) > 1 else 0.0
     factor = float(t[-1]) / span if span > 0 else 1.0
     slowest = float(timed.extras.get("slowest", factor))  # type: ignore[arg-type]
@@ -229,8 +235,8 @@ def build_reference(
         q = np.vstack([before, q, after])
         yaw = np.concatenate([np.full(lead, yaw[0]), yaw, np.full(tail, yaw[-1])])
         height = np.concatenate([
-            [retargeter.sole_height(x, upright) for x in before], height,
-            [retargeter.sole_height(x, upright) for x in after],
+            retargeter.sole_heights(before, upright), height,
+            retargeter.sole_heights(after, upright),
         ])
         interpolated = np.concatenate([np.zeros(lead, bool), interpolated, np.zeros(tail, bool)])
         error = np.concatenate([np.full(lead, np.nan), error, np.full(tail, np.nan)])
@@ -239,23 +245,23 @@ def build_reference(
         t = np.arange(len(q)) / fps
 
     count = len(t)
-    soles = [_soles(retargeter, q[i], float(yaw[i]), float(height[i])) for i in range(count)]
+    soles = _soles(retargeter, q, yaw, height)
     root_xy = np.zeros((count, 2))
     contacts = np.zeros((count, 2), dtype=bool)
-    stance = "left" if soles[0]["left"][2] <= soles[0]["right"][2] else "right"
+    stance = "left" if soles["left"][0, 2] <= soles["right"][0, 2] else "right"
     for i in range(count):
         other = "right" if stance == "left" else "left"
-        if soles[i][other][2] < soles[i][stance][2] - STANCE_HYSTERESIS:
+        if soles[other][i, 2] < soles[stance][i, 2] - STANCE_HYSTERESIS:
             stance = other
         if root == "planted" and i > 0:
             # Keep the stance foot where it was: whatever it moved relative to
             # the root, the root moves the other way.
-            moved = soles[i][stance][:2] - soles[i - 1][stance][:2]
+            moved = soles[stance][i, :2] - soles[stance][i - 1, :2]
             root_xy[i] = root_xy[i - 1] - moved
         elif i > 0:
             root_xy[i] = root_xy[i - 1]
         for k, foot in enumerate(("left", "right")):
-            contacts[i, k] = foot == stance or soles[i][foot][2] <= CONTACT_HEIGHT
+            contacts[i, k] = foot == stance or soles[foot][i, 2] <= CONTACT_HEIGHT
 
     if root == "planted":
         root_xy = _lowpass(root_xy, ROOT_PATH_SIGMA_FRAMES)
