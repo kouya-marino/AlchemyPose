@@ -729,3 +729,77 @@ def test_a_crossing_with_no_smooth_way_round_is_counted_and_left_straight() -> N
     assert path.extras["crossings"] == 1
     straight = a + np.outer(np.linspace(0, 1, len(path.q)), b - a)
     assert path.q == pytest.approx(straight), "the straight line, not a jump to slow down for"
+
+
+# ------------------------------------------------------------------ the legs
+
+
+def _crossed_knees(roll: float = 0.45) -> np.ndarray:
+    """Both legs rolled inwards until the knees pass through each other ("knees inward", overdone)."""
+    q = np.zeros(29)
+    q[G1.index("left_hip_roll_joint")] = -roll
+    q[G1.index("right_hip_roll_joint")] = roll
+    q[G1.index("left_knee_joint")] = q[G1.index("right_knee_joint")] = 0.6
+    q[G1.index("left_hip_pitch_joint")] = q[G1.index("right_hip_pitch_joint")] = -0.3
+    return q
+
+
+def test_the_hips_turn_no_further_than_a_persons() -> None:
+    for side, outward in (("left", 1.0), ("right", -1.0)):
+        j = G1.index(f"{side}_hip_yaw_joint")
+        out, inward = sorted((RETARGET.lower[j] * outward, RETARGET.upper[j] * outward))[::-1]
+        assert np.degrees(out) == pytest.approx(rt.HIP_YAW_OUT_DEG)
+        assert np.degrees(-inward) == pytest.approx(rt.HIP_YAW_IN_DEG)
+        assert G1.upper[j] > np.radians(150), "the robot's own range is wider: the limit is the retarget's"
+
+
+def test_a_leg_wound_round_bends_its_knee_forward_again() -> None:
+    """An Awa Odori clip at 13.6 s: a foot read toes backwards turned the hip round to 150 degrees.
+
+    From there the knee could no longer bend forwards, and it stayed locked
+    straight for 40 s while the dancer's was bent. Within a person's hip
+    range, solving on from that pose bends the knee as the dancer does.
+    """
+    q_bent = np.zeros(29)
+    q_bent[G1.index("right_hip_pitch_joint")] = -0.6
+    q_bent[G1.index("right_knee_joint")] = 1.2
+    kp, scores = _human_from_robot(q_bent)
+    wound = np.zeros(29)
+    wound[G1.index("right_hip_yaw_joint")] = np.radians(150.0)
+    wound[G1.index("right_knee_joint")] = G1.lower[G1.index("right_knee_joint")]
+    q, _ = RETARGET.solve(kp, scores, wound, iterations=40)
+    assert abs(q[G1.index("right_hip_yaw_joint")]) <= np.radians(rt.HIP_YAW_OUT_DEG) + 1e-9
+    assert q[G1.index("right_knee_joint")] > 0.8, "the knee bends forward when the dancer's does"
+
+
+def test_knee_targets_that_cross_are_opened_to_where_the_legs_can_be() -> None:
+    kp, scores = _human_from_robot(_crossed_knees())
+    goals = RETARGET.targets(kp, scores, G1.forward(np.zeros(29)))
+    assert goals["l_knee"][0][1] - goals["r_knee"][0][1] >= rt.LEG_TARGET_GAP_M["knee"] - 1e-9
+    assert goals["l_ankle"][0][1] - goals["r_ankle"][0][1] >= rt.LEG_TARGET_GAP_M["ankle"] - 1e-9
+    # Opened symmetrically, sideways only: each knee keeps its height and depth.
+    plain = RETARGET.rest.hips["l"] + _unit(kp[rt.L_KNEE] - kp[rt.L_HIP]) * RETARGET.rest.lengths["l_thigh"]
+    assert goals["l_knee"][0][[0, 2]] == pytest.approx(plain[[0, 2]])
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.linalg.norm(v)
+
+
+def test_crossed_legs_are_solved_apart() -> None:
+    kp, scores = _human_from_robot(_crossed_knees())
+    q, _ = RETARGET.solve(kp, scores, np.zeros(29), iterations=60)
+    _centres, contacts = RETARGET._leg_contacts(G1.forward(q))
+    assert all(depth <= rt.CLEARANCE_M for _a, _b, _n, depth in contacts), "the legs are not in each other"
+
+
+def test_legs_left_in_each_other_are_moved_apart_at_the_hips_alone() -> None:
+    q = _crossed_knees()
+    assert RETARGET._leg_contacts(G1.forward(q))[1], "the knees are in each other"
+    settled = RETARGET.settle(q)
+    limit = rt.CLEARANCE_M - rt.SETTLE_BUFFER_M + 1e-3
+    assert not [c for c in RETARGET._leg_contacts(G1.forward(settled))[1] if c[3] > limit]
+    moved = {G1.joint_names[j] for j in np.flatnonzero(np.abs(settled - q) > 1e-12)}
+    assert moved and all("hip_pitch" in name or "hip_roll" in name or "ankle" in name for name in moved), moved
+    left, right = G1.index("left_hip_roll_joint"), G1.index("right_hip_roll_joint")
+    assert settled[left] > q[left] and settled[right] < q[right], "each leg rolled outwards, never through"

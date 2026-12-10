@@ -121,6 +121,13 @@ _HIPS = {"l": "left_hip_pitch_link", "r": "right_hip_pitch_link"}
 #: The pivot the torso turns about (the waist joints sit at the pelvis origin).
 _WAIST = "waist_yaw_link"
 
+#: How far the retargeted hips may turn the leg about its own axis, degrees:
+#: out (toes and knee away from the body) and in. A hip's range, with 10-15
+#: degrees more outwards for the shin's twist, which the G1's knee lacks. The
+#: SMPL-X fit of an Awa Odori clip, knees turned well out, stays within 36.
+HIP_YAW_OUT_DEG = 60.0
+HIP_YAW_IN_DEG = 45.0
+
 #: Per-joint regularisation, by name fragment: (pull towards the previous
 #: frame, pull towards zero), each on the scale of a joint's Jacobian term (a
 #: 10 cm lever is about 0.01). The wrists' three joints chase one noisy hand
@@ -266,6 +273,31 @@ HAND_SPHERES: dict[str, tuple[tuple[str, tuple[float, float, float], float], ...
     ),
 }
 HANDS = tuple(HAND_SPHERES)
+_LEFT = np.array([0.0, 1.0, 0.0])
+#: The least sideways distance, metres, between the left and right knee
+#: targets and between the ankle targets: about where the robot's knee
+#: spheres (and ankle spheres) touch, plus the clearance. Closer, the
+#: targets ask for legs through each other (see ``Retargeter._keep_legs_apart``).
+LEG_TARGET_GAP_M = {"knee": 0.13, "ankle": 0.09}
+#: Each leg as spheres (link suffix, centre in that link's frame, radius),
+#: fitted to the leg meshes: the radius is the 90th percentile of each slab's
+#: vertices about the line from the joint to the next. Against the other leg
+#: only. Unchecked, the knees and thighs of an Awa Odori "knees inward" step
+#: went up to 8.3 cm into each other in 37% of frames. Standing, the two legs
+#: are 11 cm apart.
+LEG_SPHERES: tuple[tuple[str, tuple[float, float, float], float], ...] = (
+    ("hip_yaw_link", (-0.015, 0.0, -0.020), 0.060),
+    ("hip_yaw_link", (-0.026, 0.0, -0.068), 0.060),
+    ("hip_yaw_link", (-0.034, 0.0, -0.117), 0.050),
+    ("hip_yaw_link", (-0.053, 0.0, -0.162), 0.056),
+    ("knee_link", (0.013, 0.0, -0.038), 0.055),
+    ("knee_link", (-0.005, 0.0, -0.113), 0.054),
+    ("knee_link", (0.016, 0.0, -0.188), 0.041),
+    ("knee_link", (0.003, 0.0, -0.263), 0.032),
+    ("ankle_roll_link", (-0.030, 0.0, -0.012), 0.035),
+    ("ankle_roll_link", (0.040, 0.0, -0.012), 0.035),
+    ("ankle_roll_link", (0.110, 0.0, -0.015), 0.032),
+)
 #: An arm sphere this close to the body (metres) is pushed away, in proportion
 #: to how far inside this distance it is, so the push fades in before contact
 #: rather than switching on at it.
@@ -541,6 +573,18 @@ class Retargeter:
         for side in ("left", "right"):
             joint = robot.index(f"{side}_elbow_joint")
             self.upper[joint] = min(self.upper[joint], self._straight_elbow(side))
+        # The G1's hip yaw turns 158 degrees each way; a person's hip, about
+        # 45 out and 40 in. Given the robot's range, a lifted foot read toes
+        # backwards (depth reversed: heel-to-toe 116-150 degrees from forward
+        # at 13-14 s of an Awa Odori clip) turned the hip round to the limit
+        # over ten frames, the knee then locked straight because it could no
+        # longer bend forwards, and the leg stayed so for 40 s.
+        for side, outward in (("left", 1.0), ("right", -1.0)):
+            joint = robot.index(f"{side}_hip_yaw_joint")
+            out, inward = np.radians(HIP_YAW_OUT_DEG), np.radians(HIP_YAW_IN_DEG)
+            low, high = (-inward, out) if outward > 0 else (-out, inward)
+            self.lower[joint] = max(self.lower[joint], low)
+            self.upper[joint] = min(self.upper[joint], high)
         self._to_previous = np.full(len(robot.actuated), smoothness)
         self._to_zero = np.zeros(len(robot.actuated))
         for j, name in enumerate(robot.joint_names):
@@ -552,6 +596,7 @@ class Retargeter:
         self._leg = np.array([any(k in n for k in ("hip", "knee", "ankle")) for n in robot.joint_names])
         self._arm = np.array([any(k in n for k in ("shoulder", "elbow", "wrist")) for n in robot.joint_names])
         self._shoulder = np.array(["shoulder" in n for n in robot.joint_names])
+        self._leg_trap = np.array([("knee" in n or "hip_yaw" in n) for n in robot.joint_names])
         self._waist = np.array(["waist" in n for n in robot.joint_names])
         self._arm_speed = ARM_SPEED_LIMIT * np.array([joint.velocity for joint in robot.actuated])
         self._movers: dict[str, tuple[int, ...]] = {}
@@ -630,6 +675,24 @@ class Retargeter:
         self._arm_at = {side: np.array(movers, dtype=int) for side, movers in self._arm_movers.items()}
         self._leg_at = {side: np.array(movers, dtype=int) for side, movers in self._leg_movers.items()}
         self._ankle_at = {side: np.array(movers, dtype=int) for side, movers in self._ankle_movers.items()}
+        # The legs against each other, every left sphere with every right
+        # one, moved apart at the hips only: roll and pitch, as a dancer
+        # uncrosses them. With the knee and ankle free to help, a leg escaped
+        # by folding — on an Awa Odori clip a knee bent from 26 to 110
+        # degrees for one frame and back. Not yaw: that is the foot's heading.
+        self._leg_spheres = [
+            (f"{side}_{suffix}", _homogeneous(centre), radius, side)
+            for side in ("left", "right")
+            for suffix, centre, radius in LEG_SPHERES
+        ]
+        self._leg_radii = np.array([radius for _l, _c, radius, _s in self._leg_spheres])
+        half = len(LEG_SPHERES)
+        self._leg_pair_a = np.repeat(np.arange(half), half)
+        self._leg_pair_b = np.tile(np.arange(half, 2 * half), half)
+        self._leg_apart_at = {
+            side: np.array([robot.index(f"{side}_hip_{axis}_joint") for axis in ("pitch", "roll")])
+            for side in ("left", "right")
+        }
 
     def _straight_elbow(self, side: str) -> float:
         """The elbow angle at which this arm is straightest, found on the robot's own geometry."""
@@ -724,6 +787,8 @@ class Retargeter:
             for part in FOOT_PARTS:
                 out[f"{s}_{part}"] = (base + foot @ rest.foot[f"{s}_{part}"], w_foot)
 
+        self._keep_legs_apart(out)
+
         w_torso = weight(L_SHOULDER, R_SHOULDER, L_HIP, R_HIP)
         if w_torso > 0.0:
             up = _unit((kp[L_SHOULDER] + kp[R_SHOULDER]) / 2 - (kp[L_HIP] + kp[R_HIP]) / 2)
@@ -752,6 +817,35 @@ class Retargeter:
             if w_hand > 0.0:
                 out[f"{s}_hand"] = (wrist_t + direction(hand_root, middle) * rest.lengths[f"{s}_hand"], w_hand)
         return out
+
+    @staticmethod
+    def _keep_legs_apart(out: Targets) -> None:
+        """Move crossing knee and ankle targets apart, sideways, to where the robot's legs can be.
+
+        The dancer's knees may meet or cross in the lifted 3D (an Awa Odori
+        "knees inward" step crossed them by up to 8 cm in 37% of frames; the
+        SMPL-X fit of the same clip never crossed them). The robot's legs are
+        kept apart (``LEG_SPHERES``), and a target past that point is not
+        missed quietly: the ankle hung from it was then reached by turning
+        the thigh out, feet in, the hip at its limit a third of the time. So
+        each pair is opened symmetrically along the pelvis's left to the gap
+        the robot's legs keep, the knee's shift carried to its ankle. (The
+        foot's points hang from the robot's own ankle and ask only its angle.)
+        """
+        for joint, gap, carried in (("knee", LEG_TARGET_GAP_M["knee"], ("ankle",)),
+                                    ("ankle", LEG_TARGET_GAP_M["ankle"], ())):
+            left, right = out.get(f"l_{joint}"), out.get(f"r_{joint}")
+            if left is None or right is None:
+                continue
+            short = gap - float(left[0][1] - right[0][1])
+            if short <= 0.0:
+                continue
+            for s, sign in (("l", 0.5), ("r", -0.5)):
+                shift = np.array([0.0, sign * short, 0.0])
+                for name in (joint, *carried):
+                    if f"{s}_{name}" in out:
+                        point, weight = out[f"{s}_{name}"]
+                        out[f"{s}_{name}"] = (point + shift, weight)
 
     def _arm_anchor(self, poses: dict[str, F64], s: str) -> F64:
         """Where side ``s``'s arm targets start: beside the current shoulder (see ``_Chain``)."""
@@ -922,6 +1016,23 @@ class Retargeter:
             found.append((int(self._pair_a[k]), int(self._pair_b[k]), normal, CLEARANCE_M - float(distance[k])))
         return found
 
+    def _leg_contacts(self, poses: dict[str, F64]) -> tuple[F64, list[tuple[int, int, F64, float]]]:
+        """Leg sphere centres, and each left/right pair within ``CLEARANCE_M``: (left, right, push, depth).
+
+        The push is always the pelvis's left: the left leg to the left, the
+        right to the right. Along the line between the two spheres instead,
+        it turned round once a knee had passed the other's centre and drove
+        the legs on through each other — a hip rolling 51, 95, 20, 95 degrees
+        in four frames of an Awa Odori clip.
+        """
+        centres = np.array([(poses[link] @ c)[:3] for link, c, _r, _s in self._leg_spheres])
+        gap = centres[self._leg_pair_a] - centres[self._leg_pair_b]
+        distance = np.linalg.norm(gap, axis=1) - self._leg_radii[self._leg_pair_a] - self._leg_radii[self._leg_pair_b]
+        return centres, [
+            (int(self._leg_pair_a[k]), int(self._leg_pair_b[k]), _LEFT, CLEARANCE_M - float(distance[k]))
+            for k in map(int, np.flatnonzero(distance < CLEARANCE_M))
+        ]
+
     def _foot_limits(self, poses: dict[str, F64]) -> list[tuple[str, F64, float, float]]:
         """What the soles are past: ``(side, direction, how far past the push line, how far past the limit)``.
 
@@ -953,7 +1064,7 @@ class Retargeter:
     def _keep_out_rows(
         self, poses: dict[str, F64], axes: F64, origins: F64, whole_leg: bool = True
     ) -> tuple[F64, F64, float, F64] | None:
-        """Rows that push arms out of the body and each other and bring the feet within their limits.
+        """Rows that push arms out of the body and each other, the legs apart, and bring the feet within their limits.
 
         Returns ``(rows, how far to move along each, the worst violation, what
         ``settle`` must move per row)``: a violation is how far something is
@@ -968,10 +1079,11 @@ class Retargeter:
         body = self._intrusions(poses, centres)
         arms = self._arm_contacts(centres)
         feet = self._foot_limits(poses)
-        if not (body or arms or feet):
+        leg_centres, legs = self._leg_contacts(poses)
+        if not (body or arms or feet or legs):
             return None
         joints = len(self.robot.actuated)
-        rows = np.zeros((len(body) + len(arms) + len(feet), joints))
+        rows = np.zeros((len(body) + len(arms) + len(feet) + len(legs), joints))
         residuals = np.zeros(len(rows))
         past = np.zeros(len(rows))
         need = np.zeros(len(rows))
@@ -1010,6 +1122,15 @@ class Retargeter:
             # between two settled frames, which can bow past it, stays inside.
             need[r] = beyond + FOOT_LEVER_M * np.radians(FOOT_SETTLE_INSIDE_DEG)
             r += 1
+        for a, b, normal, depth in legs:
+            for k, sign in ((a, 1.0), (b, -1.0)):
+                p = leg_centres[k]
+                at = self._leg_apart_at[self._leg_spheres[k][3]]
+                rows[r, at] += sign * _dot_rows(_cross(axes[at], p - origins[at]), normal)
+            residuals[r] = depth
+            past[r] = depth - CLEARANCE_M
+            need[r] = past[r] + SETTLE_BUFFER_M
+            r += 1
         return rows, residuals, float(past.max()), need
 
     def settle(self, q: F64) -> F64:
@@ -1038,12 +1159,20 @@ class Retargeter:
     #: The name before feet and the other arm were checked too.
     clear_of_body = settle
 
-    def intrusion(self, q: F64) -> float:
-        """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body or other arm, metres (0 if clear)."""
+    def intrusion(self, q: F64, legs: bool = False) -> float:
+        """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body or other arm, metres (0 if clear).
+
+        With ``legs``, a leg sphere against the other leg counts too. Not by
+        default: deciding about an arm, a leg near the other leg is beside the
+        point, and counted, it changed which arm a frame kept (the reference
+        clip's 5.6-6.1 s).
+        """
         poses = self.robot.forward(q)
         centres = self._sphere_centres(poses)
         depths = [depth for _k, _n, depth in self._intrusions(poses, centres)]
         depths += [depth for _a, _b, _n, depth in self._arm_contacts(centres)]
+        if legs:
+            depths += [depth for _a, _b, _n, depth in self._leg_contacts(poses)[1]]
         return max(depths, default=0.0)
 
     def feet(self, q: F64) -> tuple[float, float, float]:
@@ -1098,7 +1227,7 @@ class Retargeter:
                     # No smooth way round found: keep the straight line (and
                     # say so) rather than a jump the timing would crawl through.
                     crossings += 1
-                    deepest = max(deepest, max(self.intrusion(x) for x in straight))
+                    deepest = max(deepest, max(self.intrusion(x, legs=True) for x in straight))
                     settled = straight
                 parts_t.append(i + f)
                 parts_q.append(settled)
@@ -1253,6 +1382,22 @@ class Retargeter:
                     closer = error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M)
                     if closer and self.intrusion(fresh) <= self.intrusion(warm) + 1e-3:
                         q, errors[t] = fresh, error
+                if np.any(self._leg_trap & ((q <= self.lower + PINNED) | (q >= self.upper - PINNED))):
+                    # The same for a leg: a knee locked straight, or a hip
+                    # turned to the end of its yaw, can be a leg wound round
+                    # that cannot bend forwards. On an Awa Odori clip a hip at
+                    # its inward limit held the knee straight for 25 s while
+                    # the dancer's was bent 53 degrees.
+                    # Only the legs are taken from it: the arms were settled
+                    # already, and re-solved they can land elsewhere.
+                    seed = q.copy()
+                    seed[self._leg] = 0.0
+                    fresh, error = self.solve(local, person.scores, seed, iterations=40, plant=plant_t, foot_bias=bias)
+                    legs = q.copy()
+                    legs[self._leg] = fresh[self._leg]
+                    closer = error < min(RESTART_KEEP * errors[t], errors[t] - RESTART_GAIN_M)
+                    if closer and self.intrusion(legs, legs=True) <= self.intrusion(q, legs=True) + 1e-3:
+                        q, errors[t] = legs, error
                 goals = self.targets(local, person.scores, self.robot.forward(q), plant_t, bias)
                 for k, name in enumerate(TARGET_NAMES):
                     if name in goals:
