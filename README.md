@@ -502,7 +502,8 @@ on; the exit code says whether any failed. It takes the same options as `retarge
 **How long it takes.** On an RTX 4070 laptop, the `3d` analysis runs at about 24 ms a
 frame (the person detector for the next frame runs while the pose model reads this
 one), once per clip; after that it is cached. The retarget, which runs every time,
-takes about 31 ms a clip frame on one CPU core: 9 s for the 10-second reference clip.
+takes about 37 ms a clip frame on one CPU core: 11 s for the 10-second reference clip
+(9 s before 4.5.0 began checking the legs against each other).
 `--det-interval 2` runs the detector on every other frame and crops the rest from the
 frame before, about 13% faster again; it is off by default because it changes the
 analysis.
