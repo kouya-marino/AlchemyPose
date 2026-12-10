@@ -19,6 +19,13 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.8.0 — feet as a dance needs them · 4.8.0 · 2026-12-10
+
+A sole on the floor is held within 5° of level and a raised foot follows the dancer;
+how high a foot may lift is a setting (15 cm by default, more for a dance with kicks);
+a foot held up at the top of a kick is no longer taken as planted; and a body found
+beside its clip is the one the G1 follows.
+
 ### v4.7.0 — the fitted body in the window · 4.7.0 · 2026-12-10
 
 A fitted SMPL-X body can be loaded beside its clip and is drawn in the 3D panel over

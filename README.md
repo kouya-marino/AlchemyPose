@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.7.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.8.0-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.7.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.8.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.7.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.8.0`, and the subcommands further down do the same
 work with no window at all.
 
 Long jobs — a clip's analysis, the G1's retarget, loading the G1 or a fitted body — show
@@ -326,16 +326,31 @@ though the G1's turns 158°.
 The hands are sized as the **Inspire RH56DFQ** many G1s carry (fingers open, fitted to
 the collision meshes of Unitree's own Inspire-hand model: 26 cm from the wrist, thumb
 standing 12 cm off the palm) — far longer than the rubber stub the drawn model ends in;
-`--hands rubber` uses the stub. **The feet** are held steady for a real robot: each
-sole within 10° of level and neither foot more than 15 cm above the other. The torso's facing goes into the pelvis; the
-joint angles are relative to it.
+`--hands rubber` uses the stub. **The feet** are held steady for a real robot: a sole
+on the floor within 5° of level, and neither foot more than 15 cm above the other
+(`--max-lift CM`, or *Lift* in the G1 panel: a dance with kicks may want 25). A raised
+foot balances nothing, so its angle follows the dancer's: the 5° limit eases away as it
+rises 3 to 8 cm above the other foot. The torso's facing goes into the pelvis; the joint
+angles are relative to it.
 
 **How well, on the reference dance clip** (300 frames, Linux): the robot's points land
 a median 2.9 cm from their targets, in about 30 s for the clip. A perfectly neutral
 human — arms and legs hanging straight — comes out as the robot's own neutral pose,
 within 3 mm. As danced, the fastest joint (the left shoulder's pitch) peaks at 15 rad/s,
 five times the 3.0 rad/s limit, so the robot's version runs 26.6 s. Where the dancer's
-foot is planted, the G1's sole is level to a median 0.1°, and no sole tilts past 10°.
+foot is planted, the G1's sole is level to a median 0.1°, and no sole on the floor tilts
+past 5°.
+
+*Changed in 4.8.0:* the feet rule (10° for every sole until now) is 5° for a sole on the
+floor and none for a raised one, and the lift limit is a setting. On the women's Awa
+Odori clip the old rule held the kicking foot at its limit in 58% of frames and the foot
+on the floor never. Across seven exports (five videos, two SMPL-X bodies), the steepest
+sole on the floor went from 8.9-9.5° to 4.4-4.5° (one in-between frame of one clip, in an
+unresolved crossing, at 7.5°); a raised foot now follows the dancer, which costs speed
+(the women's SMPL-X export is slowed 1.61× instead of 1.37×; the men's 1.37× instead of
+1.22×). With `--max-lift 25` her kick reaches 21.7 cm instead of 14.4. From a fitted
+body, a foot more than 5 cm above the other is never taken as planted (7% of her kicks
+were), and a body found beside its clip is now followed by the G1 by default.
 
 *Corrected in 4.5.0:* two Awa Odori tutorial clips (men's and women's, 53 s and 43 s)
 showed what 4.4 did with the legs. Nothing kept them out of each other: in the women's
@@ -883,16 +898,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 829 tests. On a machine with the weights cached they
+At the time of writing that is 834 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-827 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+832 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 811 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 816 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
