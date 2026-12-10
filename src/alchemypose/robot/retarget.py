@@ -54,7 +54,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from alchemypose.core.schema import PersonPose, PoseFrame
+from alchemypose.core.schema import PersonPose, PoseFrame, Space
 from alchemypose.core.smoothing import OneEuroFilter
 from alchemypose.robot.urdf import Robot
 
@@ -1328,15 +1328,23 @@ class Retargeter:
         frames: tuple[PoseFrame, ...],
         track_id: int = 0,
         on_progress: Callable[[int, int], None] | None = None,
+        to_world: F64 | None = None,
     ) -> RobotMotion:
-        """Every frame of ``frames`` for ``track_id``. Frames without the person hold the last pose."""
+        """Every frame of ``frames`` for ``track_id``. Frames without the person hold the last pose.
+
+        ``to_world`` is the rotation from the keypoints' axes to x-forward,
+        y-left, z-up. Left out, it is estimated, which a camera's axes need
+        (``estimate_up``); a source already in a gravity-aligned world passes
+        it, since a dancer leaning forward all clip would tilt the estimate.
+        """
         people = [next((p for p in f.people if p.track_id == track_id), None) for f in frames]
         samples = [
             (p.keypoints_3d.astype(np.float64), p.scores)
             for p in people
             if p is not None and p.keypoints_3d is not None
         ]
-        to_world = camera_to_world(estimate_up(samples))
+        if to_world is None:
+            to_world = camera_to_world(estimate_up(samples))
         times = np.array(
             [f.timestamp_s if f.timestamp_s is not None else float(i) for i, f in enumerate(frames)], dtype=np.float64
         )
@@ -1494,27 +1502,42 @@ def settle_along(settle: Callable[[F64], F64], frames: F64, rate: float, ends_fi
 PLANT_SCALE_S = 0.25
 
 
-def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
-    """``(T, 2)`` how planted each foot (left, right) is per frame, 0 to 1, from its 2D speed.
+def _plant_points(person: PersonPose) -> tuple[NDArray[np.floating[Any]], float]:
+    """The points ``foot_plant`` measures a person by, and the smallest torso that counts as seen.
 
-    A foot's speed is that of the mean of its heel and two toes in the image,
-    in torso lengths (hip midpoint to shoulder midpoint) per second — the
-    person's torso *in that moment*, averaged over ``PLANT_SCALE_S`` either
-    side, not over the whole clip: a dancer twice as far from the camera is
-    half the size on screen, and measured in the clip's median torso their
-    feet read half as fast, still while they step. Frames without the person,
-    or with the foot unseen, are 0.
+    The image, for a person from a video: a low camera's lifted feet always sit
+    nearer the floor than they are. A fitted body in a gravity-aligned world
+    (``Space.WORLD_M``) has no image, and its feet are where they are: those, in
+    metres.
+    """
+    if person.space_3d is Space.WORLD_M and person.keypoints_3d is not None:
+        return person.keypoints_3d, 0.05
+    return person.keypoints, 1.0
+
+
+def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
+    """``(T, 2)`` how planted each foot (left, right) is per frame, 0 to 1, from its speed.
+
+    A foot's speed is that of the mean of its heel and two toes — in the image,
+    or in the world for a fitted body (``_plant_points``) — in torso lengths
+    (hip midpoint to shoulder midpoint) per second: the person's torso *in that
+    moment*, averaged over ``PLANT_SCALE_S`` either side, not over the whole
+    clip: a dancer twice as far from the camera is half the size on screen,
+    and measured in the clip's median torso their feet read half as fast,
+    still while they step. Frames without the person, or with the foot unseen,
+    are 0.
     """
     count = len(people)
     plant = np.zeros((count, 2))
+    points = [_plant_points(p) if p is not None else None for p in people]
+    floor = next((item[1] for item in points if item is not None), 1.0)
     torso = np.array([
-        float(np.linalg.norm((p.keypoints[L_SHOULDER] + p.keypoints[R_SHOULDER]) / 2
-                             - (p.keypoints[L_HIP] + p.keypoints[R_HIP]) / 2))
-        if p is not None else np.nan
-        for p in people
+        float(np.linalg.norm((item[0][L_SHOULDER] + item[0][R_SHOULDER]) / 2 - (item[0][L_HIP] + item[0][R_HIP]) / 2))
+        if item is not None else np.nan
+        for item in points
     ])
     seen_torso = np.isfinite(torso)
-    if count < 2 or not seen_torso.any() or np.median(torso[seen_torso]) < 1.0:
+    if count < 2 or not seen_torso.any() or np.median(torso[seen_torso]) < floor:
         return plant
     # Per frame, a moving average of the frames where the person is seen.
     fps = (count - 1) / max(float(times[-1] - times[0]), 1e-9)
@@ -1525,12 +1548,13 @@ def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
     hi = np.clip(np.arange(count) + radius + 1, 0, count)
     total, weight = sums[hi] - sums[lo], counts[hi] - counts[lo]
     scale = np.where(weight > 0, total / np.maximum(weight, 1e-9), np.median(torso[seen_torso]))
-    scale = np.maximum(scale, 1.0)
+    scale = np.maximum(scale, floor)
+    dims = next(item[0].shape[1] for item in points if item is not None)
     for side, parts in enumerate(((L_HEEL, L_BIG_TOE, L_SMALL_TOE), (R_HEEL, R_BIG_TOE, R_SMALL_TOE))):
         index = list(parts)
         seen = np.array([p is not None and bool(np.all(p.scores[index] >= MIN_SCORE)) for p in people])
         where = np.array([
-            p.keypoints[index].mean(axis=0) if p is not None else (np.nan, np.nan) for p in people
+            item[0][index].mean(axis=0) if item is not None else np.full(dims, np.nan) for item in points
         ], dtype=np.float64)
         speed = np.linalg.norm(np.gradient(where, times, axis=0), axis=1) / scale
         planted = np.clip((PLANT_MOVING - speed) / (PLANT_MOVING - PLANT_STILL), 0.0, 1.0)
