@@ -512,13 +512,15 @@ def retarget(
 
     try:
         if smplx_input and body_model is not None:
-            from alchemypose.core.body_model import BodyModel, BodyMotion, to_frames
+            from alchemypose.core.body_model import BodyModel, BodyMotion, facing_world, to_frames
 
             # A fitted body is in a gravity-aligned world already (z up), and
-            # smooth: no keypoint smoothing, and no estimate of which way is up.
+            # smooth: no keypoint smoothing, and no estimate of which way is up;
+            # only turned so that it faces forward, as a video's dancer does.
             fitted = BodyMotion.load(path)
             frames, fps = to_frames(BodyModel.load(body_model), fitted), fitted.fps
-            to_world: np.ndarray | None = np.eye(3)
+            points = np.stack([np.asarray(f.people[0].keypoints_3d, dtype=np.float64) for f in frames])
+            to_world: np.ndarray | None = facing_world(points)
         else:
             reader = open_video(path)
             try:

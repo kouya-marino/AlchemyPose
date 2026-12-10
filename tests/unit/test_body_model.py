@@ -1,9 +1,6 @@
 """SMPL-X motion in: the importer's model and motion files, its kinematics, and the retarget from it.
 
-No SMPL-X model is used or shipped (MPI's licence forbids redistribution).
-The model here is a stand-in written to ``tmp_path``: SMPL-X's 55-joint tree,
-a coarse T-pose made up for these tests, each joint its own vertex, and the
-foot vertices the importer reads at plausible toes and heels.
+The model is a stand-in (``tests.support.smplx_stub``): no SMPL-X model is used or shipped.
 """
 
 from __future__ import annotations
@@ -21,85 +18,19 @@ from alchemypose.core.schema import PersonPose, Space
 from alchemypose.core.topology import KEYPOINT_NAMES
 from alchemypose.errors import BodyModelError
 from alchemypose.robot import retarget as rt
-
-#: SMPL-X's joint tree (each joint's parent): the topology, which is not the model.
-PARENTS = [-1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19, 15, 15, 15,
-           20, 25, 26, 20, 28, 29, 20, 31, 32, 20, 34, 35, 20, 37, 38,
-           21, 40, 41, 21, 43, 44, 21, 46, 47, 21, 49, 50, 21, 52, 53]
-VERTICES = 10475
-
-
-def _rest_joints() -> np.ndarray:
-    """A made-up T-pose in SMPL-X's rest axes (y up, facing +z, x to the body's left), metres."""
-    j = np.zeros((55, 3))
-    j[0] = (0.0, 0.0, 0.0)
-    for side, x in ((1, 0.09), (2, -0.09)):                   # hips, knees, ankles, feet
-        j[side] = (x, -0.08, 0.0)
-        j[side + 3] = (x, -0.48, 0.0)
-        j[side + 6] = (x, -0.88, -0.03)
-        j[side + 9] = (x, -0.93, 0.10)
-    j[3], j[6], j[9], j[12], j[15] = (0, 0.1, 0), (0, 0.22, 0), (0, 0.34, 0), (0, 0.48, 0), (0, 0.62, 0)
-    j[22], j[23], j[24] = (0, 0.62, 0.08), (0.03, 0.66, 0.08), (-0.03, 0.66, 0.08)
-    for collar, shoulder, x in ((13, 16, 1.0), (14, 17, -1.0)):   # arms straight out to the sides
-        j[collar] = (0.07 * x, 0.42, 0.0)
-        j[shoulder] = (0.17 * x, 0.42, 0.0)
-        j[shoulder + 2] = (0.43 * x, 0.42, 0.0)
-        j[shoulder + 4] = (0.67 * x, 0.42, 0.0)
-    for start, wrist, x in ((25, 20, 1.0), (40, 21, -1.0)):
-        for f in range(5):
-            for k in range(3):
-                j[start + 3 * f + k] = (j[wrist][0] + x * (0.08 + 0.03 * k), 0.42, 0.03 * (f - 2))
-    return j
-
-
-def _write_model(path: Path) -> Path:
-    joints = _rest_joints()
-    vertices = np.zeros((VERTICES, 3))
-    vertices[:55] = joints
-    weights = np.zeros((VERTICES, 55))
-    weights[np.arange(55), np.arange(55)] = 1.0
-    weights[55:, 0] = 1.0
-    for name, vertex in bm.FOOT_VERTICES.items():
-        ankle = joints[7] if name.startswith("left") else joints[8]
-        offset = {"big_toe": (0.02, -0.07, 0.15), "small_toe": (0.06, -0.07, 0.12), "heel": (0.0, -0.07, -0.07)}
-        part = name.split("_", 1)[1]
-        side = 1.0 if name.startswith("left") else -1.0
-        vertices[vertex] = ankle + np.array(offset[part]) * (side, 1.0, 1.0)
-        weights[vertex] = 0.0
-        weights[vertex, 7 if name.startswith("left") else 8] = 1.0
-    regressor = np.zeros((55, VERTICES))
-    regressor[np.arange(55), np.arange(55)] = 1.0
-    np.savez(
-        path, v_template=vertices, shapedirs=np.zeros((VERTICES, 3, 10)), J_regressor=regressor,
-        kintree_table=np.stack([np.array(PARENTS) % (2**32), np.arange(55)]).astype(np.int64),
-        weights=weights, f=np.zeros((1, 3), dtype=np.int64),
-    )
-    return path
-
-
-def _write_motion(path: Path, frames: int = 30, fps: float = 30.0, **override: np.ndarray) -> Path:
-    arrays = {
-        "root_orient": np.tile([np.pi / 2, 0.0, 0.0], (frames, 1)),     # stood up: rest y-up to z-up
-        "pose_body": np.zeros((frames, 63)),
-        "betas": np.zeros(10),
-        "trans": np.tile([2.0, 1.0, 0.95], (frames, 1)),
-        "mocap_frame_rate": np.array(fps),
-    }
-    arrays.update(override)
-    np.savez(path, **arrays)
-    return path
+from tests.support.smplx_stub import rest_joints, write_model, write_motion
 
 
 @pytest.fixture
 def model(tmp_path: Path) -> bm.BodyModel:
-    return bm.BodyModel.load(_write_model(tmp_path / "SMPLX_NEUTRAL.npz"))
+    return bm.BodyModel.load(write_model(tmp_path / "SMPLX_NEUTRAL.npz"))
 
 
 # ------------------------------------------------------------- the files
 
 
 def test_the_model_is_found_in_its_folder_and_its_pkl_is_refused(tmp_path: Path) -> None:
-    _write_model(tmp_path / "SMPLX_NEUTRAL.npz")
+    write_model(tmp_path / "SMPLX_NEUTRAL.npz")
     assert bm.BodyModel.load(tmp_path).source == "SMPLX_NEUTRAL.npz"
     (tmp_path / "SMPLX_NEUTRAL.pkl").write_bytes(b"not read")
     with pytest.raises(BodyModelError, match="unpickling"):
@@ -119,13 +50,13 @@ def test_a_model_without_its_arrays_or_with_pickled_ones_is_refused(tmp_path: Pa
 
 
 def test_a_motion_must_be_whole(tmp_path: Path) -> None:
-    good = bm.BodyMotion.load(_write_motion(tmp_path / "m.npz", frames=12, fps=24.0))
+    good = bm.BodyMotion.load(write_motion(tmp_path / "m.npz", frames=12, fps=24.0))
     assert (good.frames, good.fps) == (12, 24.0)
     np.savez(tmp_path / "no_body.npz", root_orient=np.zeros((5, 3)), betas=np.zeros(10), trans=np.zeros((5, 3)))
     with pytest.raises(BodyModelError, match="pose_body"):
         bm.BodyMotion.load(tmp_path / "no_body.npz")
     with pytest.raises(BodyModelError, match="do not describe"):
-        bm.BodyMotion.load(_write_motion(tmp_path / "short.npz", frames=10, trans=np.zeros((9, 3))))
+        bm.BodyMotion.load(write_motion(tmp_path / "short.npz", frames=10, trans=np.zeros((9, 3))))
     np.savez(tmp_path / "no_fps.npz", root_orient=np.zeros((5, 3)), pose_body=np.zeros((5, 63)),
              betas=np.zeros(10), trans=np.zeros((5, 3)))
     with pytest.raises(BodyModelError, match="mocap_frame_rate"):
@@ -136,28 +67,28 @@ def test_a_motion_must_be_whole(tmp_path: Path) -> None:
 
 
 def test_with_no_rotation_every_joint_is_at_rest_plus_the_translation(model: bm.BodyModel, tmp_path: Path) -> None:
-    motion = bm.BodyMotion.load(_write_motion(tmp_path / "m.npz", root_orient=np.zeros((30, 3))))
+    motion = bm.BodyMotion.load(write_motion(tmp_path / "m.npz", root_orient=np.zeros((30, 3))))
     posed = bm.pose(model, motion)
-    assert posed.joints[0] == pytest.approx(_rest_joints() + [2.0, 1.0, 0.95])
+    assert posed.joints[0] == pytest.approx(rest_joints() + [2.0, 1.0, 0.95])
 
 
 def test_a_bent_knee_carries_the_foot_with_it(model: bm.BodyModel, tmp_path: Path) -> None:
     body = np.zeros((30, 63))
     body[:, 3 * (bm.L_KNEE - 1)] = np.pi / 2                    # left knee, 90 degrees about x
-    posed = bm.pose(model, bm.BodyMotion.load(_write_motion(tmp_path / "m.npz", root_orient=np.zeros((30, 3)),
+    posed = bm.pose(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz", root_orient=np.zeros((30, 3)),
                                                             trans=np.zeros((30, 3)), pose_body=body)))
     knee, ankle = posed.joints[0, bm.L_KNEE], posed.joints[0, bm.L_ANKLE]
-    shin = _rest_joints()[bm.L_ANKLE] - _rest_joints()[bm.L_KNEE]
+    shin = rest_joints()[bm.L_ANKLE] - rest_joints()[bm.L_KNEE]
     turned = np.array([shin[0], -shin[2], shin[1]])             # R_x(90) applied to the shin
     assert ankle - knee == pytest.approx(turned)
     heel = bm.skin(model, posed, np.array([bm.FOOT_VERTICES["left_heel"]]))[0, 0]
     assert np.linalg.norm(heel - ankle) == pytest.approx(np.linalg.norm(
-        model.v_template[bm.FOOT_VERTICES["left_heel"]] - _rest_joints()[bm.L_ANKLE]
+        model.v_template[bm.FOOT_VERTICES["left_heel"]] - rest_joints()[bm.L_ANKLE]
     )), "the heel stays rigid on its ankle"
 
 
 def test_wholebody_carries_the_body_feet_and_hands_and_scores_nothing_else(model: bm.BodyModel, tmp_path: Path) -> None:
-    posed = bm.pose(model, bm.BodyMotion.load(_write_motion(tmp_path / "m.npz")))
+    posed = bm.pose(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz")))
     points, scores = bm.wholebody(model, posed)
     at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
     assert points[0, at["left_knee"]] == pytest.approx(posed.joints[0, bm.L_KNEE])
@@ -194,7 +125,7 @@ def test_a_t_pose_puts_the_robots_arms_out_to_the_sides_mirrored(model: bm.BodyM
     from alchemypose.robot.urdf import load_urdf
 
     robot = load_urdf(Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf")
-    frames = bm.to_frames(model, bm.BodyMotion.load(_write_motion(tmp_path / "m.npz", frames=10)))
+    frames = bm.to_frames(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz", frames=10)))
     motion = rt.Retargeter(robot).retarget(frames, to_world=np.eye(3))
     q = motion.q[-1]
     left, right = q[robot.index("left_shoulder_roll_joint")], q[robot.index("right_shoulder_roll_joint")]
@@ -210,13 +141,17 @@ def test_the_cli_retargets_an_smplx_motion_with_the_users_model(
     # The G1 from the test fixtures: no network, and no model cached for later tests to find.
     fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1"
     monkeypatch.setattr(assets, "ensure_g1", lambda progress=None: fixtures)
-    motion = _write_motion(tmp_path / "dance.npz", frames=40)
+    motion = write_motion(tmp_path / "dance.npz", frames=40)
     out = tmp_path / "dance_g1.npz"
     runner = CliRunner()
     result = runner.invoke(app, ["retarget", str(motion), "--body-model", str(tmp_path), "--npz", str(out)])
     assert result.exit_code == 0, result.output
     written = np.load(out)
     assert written["joint_pos"].shape[1] == 29 and np.isfinite(written["joint_pos"]).all()
+    # The stand-in faces -y in its own world; exported, the G1 faces forward (+x), as from a video.
+    w, x, y, z = written["root_quat"].T
+    yaw = np.degrees(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    assert np.abs(yaw).max() < 5.0, yaw
     refused = runner.invoke(app, ["retarget", str(motion), "--npz", str(out)])
     assert refused.exit_code != 0 and "--body-model" in refused.output
 
@@ -234,3 +169,21 @@ def test_the_foot_vertices_are_toes_and_heels_on_the_real_model() -> None:
                             for part in ("big_toe", "small_toe", "heel"))
         assert big[2] > 0.12 and heel[2] < -0.04, "rest SMPL-X faces +z: toes ahead, heel behind"
         assert outward * (small[0] - big[0]) > 0.03, "the small toe is outside the big toe"
+
+
+def test_one_frame_skinned_by_blended_matrices_is_the_same_mesh(model: bm.BodyModel, tmp_path: Path) -> None:
+    body = np.zeros((30, 63))
+    body[:, 3 * (bm.L_KNEE - 1)] = 0.7
+    body[:, 3 * (bm.R_ELBOW - 1) + 1] = -0.9
+    posed = bm.pose(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz", pose_body=body)))
+    assert bm.skin_frame(model, posed, 3) == pytest.approx(bm.skin(model, posed)[3], abs=1e-12)
+
+
+def test_a_fitted_body_is_turned_to_face_forward() -> None:
+    at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
+    points = np.zeros((5, 133, 3))
+    points[:, at["left_hip"]] = (0.0, -0.1, 1.0)               # left is -y: the body faces -x
+    points[:, at["right_hip"]] = (0.0, 0.1, 1.0)
+    turned = (bm.facing_world(points) @ points[0].T).T
+    left = turned[at["left_hip"]] - turned[at["right_hip"]]
+    assert left[1] > 0.19 and abs(left[0]) < 1e-9, "after turning, the body's left is +y, so it faces +x"
