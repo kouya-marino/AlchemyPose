@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.4.0 — straight to BeyondMimic · 4.4.0 · 2026-12-08
+
+The retargeted G1 motion can now be written as BeyondMimic's training file — every
+body's pose and velocity for the robot the policy is trained on — with numpy, instead
+of through Isaac Sim, and matches what BeyondMimic's own converter writes.
+
 ### v4.3.1 — feet judged at the dancer's size in the moment · 4.3.1 · 2026-12-08
 
 Whether a foot is planted is now judged against how big the dancer is on screen at
