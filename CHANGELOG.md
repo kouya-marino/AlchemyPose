@@ -26,6 +26,10 @@ The fitted body in the window, and a G1 that faces forward from it.
   when a file is opened or the webcam starts. Following it retargets the G1 from the body
   (track 0, its own world), and the window's G1 exports then give the body's file as
   their `source`.
+- **A body saved beside its clip is loaded with it**: `dance.smplx.npz` next to
+  `dance.mp4` (a file or a link), once the analysis is in, with no dialog when the
+  model is found; the status bar says it was found beside the clip, or that the model
+  was not found.
 - **A progress bar for long jobs** (`gui.progress.JobProgress`): the clip's analysis, the
   G1's retarget, loading the G1 or a body, at the right of the status bar, with frames
   done, percent and time left; until now the analysis showed only a small

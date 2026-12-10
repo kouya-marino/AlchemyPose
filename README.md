@@ -547,8 +547,10 @@ The men's deep, knees-out crouch comes through, and the women's hands meet overh
 Retargeted by GMR from the same SMPL-X, those hands go through each other in half the
 frames; here they stop at contact.
 
-**In the window.** With the clip the body was fitted to open, *Body → Load SMPL-X body
-for this clip…* asks for the motion file — and for your model only if it is in none of
+**In the window.** A body saved beside its clip as `<clip name>.smplx.npz` (a file, or a
+link to PromptHMR's) is loaded with it, once the clip's analysis is in: open `dance.mp4`
+with `dance.smplx.npz` next to it and the body is there. Otherwise, with the clip the
+body was fitted to open, *Body → Load SMPL-X body for this clip…* asks for the motion file — and for your model only if it is in none of
 the places above, then once a session. The body is
 drawn in the 3D panel at the frame on screen, see-through, over the skeleton the video
 gave — turned onto it by one rotation for the whole clip, fitted on the frames both
@@ -876,16 +878,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 820 tests. On a machine with the weights cached they
+At the time of writing that is 822 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-818 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+820 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 802 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 804 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

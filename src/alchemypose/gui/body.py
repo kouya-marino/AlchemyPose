@@ -95,6 +95,19 @@ class BodySource:
         return view.astype(np.float32)
 
 
+#: What a fitted body for ``clip.mp4`` is called beside it, to be loaded with it.
+BESIDE_SUFFIXES = (".smplx.npz",)
+
+
+def body_beside(video: Path) -> Path | None:
+    """A fitted body saved next to ``video`` as ``<name>.smplx.npz`` (a file or a link), or ``None``."""
+    for suffix in BESIDE_SUFFIXES:
+        candidate = video.with_name(video.stem + suffix)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def load_body(
     motion_path: Path, model_path: Path, video_fps: float | None, video: list[F64 | None]
 ) -> BodySource:

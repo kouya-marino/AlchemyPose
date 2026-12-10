@@ -239,6 +239,7 @@ class MainWindow(QMainWindow):
         self.body_model_prompt: Callable[[QWidget], Path | None] = ask_body_model
         self._body_model_path: Path | None = None
         self._body_frame: tuple[int, tuple[float, float] | None] | None = None
+        self._body_automatic = False
 
         self.canvas = PoseCanvas()
         self.canvas_overlay = PoseOverlay(self.canvas)
@@ -687,6 +688,25 @@ class MainWindow(QMainWindow):
         for action in (self.body_follow_action, self.body_drop_action):
             action.setEnabled(loaded)
 
+    def _load_body_beside(self) -> None:
+        """Load the fitted body saved beside the clip as ``<name>.smplx.npz``, once its analysis is in."""
+        from alchemypose.core.body_model import find_model
+        from alchemypose.gui.body import body_beside
+
+        path = self.video.path if self.video.is_open else None
+        beside = body_beside(path) if path is not None else None
+        if beside is None or self.body.source is not None:
+            return
+        model = self._body_model_path or find_model()
+        if model is None:
+            self.set_status(
+                f"{beside.name} is beside the clip, but your SMPL-X model was not found: "
+                "Body → Load SMPL-X body to choose it."
+            )
+            return
+        self._body_model_path = model
+        self._start_body_load(beside, model, automatic=True)
+
     def _load_body(self) -> None:
         """Ask for a fitted body's motion (and, once, the SMPL-X model), then load it beside the open clip."""
         info = self.video.info if self.video.is_open else None
@@ -702,8 +722,13 @@ class MainWindow(QMainWindow):
         if model is None:
             return
         self._body_model_path = model
+        self._start_body_load(motion, model)
+
+    def _start_body_load(self, motion: Path, model: Path, automatic: bool = False) -> None:
         import numpy as np
 
+        info = self.video.info
+        assert info is not None
         result = self.video.result
         video: list[np.ndarray | None] = [None] * info.frame_count
         if result is not None:
@@ -711,7 +736,8 @@ class MainWindow(QMainWindow):
                 person = next((p for p in frame.people if p.track_id == 0), None)
                 if person is not None and person.keypoints_3d is not None:
                     video[i] = person.keypoints_3d.astype(np.float64)
-        self.progress.start(f"Loading the body from {motion.name}")
+        self._body_automatic = automatic
+        self.progress.start(f"Loading the body from {motion.name}" + (" (beside the clip)" if automatic else ""))
         self.body.load(motion, model, info.fps, video)
 
     def _on_body_ready(self, source: object) -> None:
@@ -728,7 +754,8 @@ class MainWindow(QMainWindow):
             if source.fit_miss_m is not None else "no 3D in the clip to align it to: shown facing you"
         )
         length = "" if source.count == frames else f" · {source.count} of the clip's {frames} frames, from the first"
-        self.set_status(f"Body · {source.path.name} · {fit}{length}")
+        how = " (found beside the clip)" if self._body_automatic else ""
+        self.set_status(f"Body · {source.path.name}{how} · {fit}{length}")
         self._body_frame = None
         self._refresh_3d()
         if self.body_follow_action.isChecked():
@@ -1049,6 +1076,7 @@ class MainWindow(QMainWindow):
         noun = "person" if tracks == 1 else "people"
         how = " (from cache)" if cached else ""
         self.set_status(f"{len(result.frames)} frames · {tracks} {noun} tracked · {result.model}{how}")
+        self._load_body_beside()
         self._retarget_current()
 
     def _on_video_failed(self, message: str) -> None:

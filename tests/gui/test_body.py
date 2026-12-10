@@ -174,3 +174,26 @@ def test_the_g1_follows_the_body_and_its_export_names_it(  # type: ignore[no-unt
     assert writer is not None
     writer(tmp_path / "out.g1.npz")
     assert export.load_npz(tmp_path / "out.g1.npz").metadata["source"] == str(motion)
+
+
+def test_a_body_saved_beside_the_clip_is_loaded_with_it(  # type: ignore[no-untyped-def]
+    qtbot, window, clip_file, tmp_path, monkeypatch
+) -> None:
+    from alchemypose.gui.body import body_beside
+
+    write_motion(clip_file.with_name("walk.smplx.npz"), frames=12, fps=12.0)
+    assert body_beside(clip_file) == clip_file.with_name("walk.smplx.npz")
+    monkeypatch.setenv("ALCHEMYPOSE_SMPLX_MODEL", str(write_model(tmp_path / "SMPLX_NEUTRAL.npz")))
+    asked: list[bool] = []
+    window.body_motion_prompt = lambda _parent: asked.append(True)  # type: ignore[assignment,func-returns-value]
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: window.body.source is not None, timeout=5000)
+    assert not asked and "found beside the clip" in window.status
+    assert window.view3d.last_body is not None
+
+
+def test_a_body_beside_the_clip_without_the_model_says_so(qtbot, window, clip_file) -> None:  # type: ignore[no-untyped-def]
+    write_motion(clip_file.with_name("walk.smplx.npz"), frames=12, fps=12.0)
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: "model was not found" in window.status, timeout=5000)
+    assert window.body.source is None
