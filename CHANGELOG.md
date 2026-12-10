@@ -26,6 +26,14 @@ The fitted body in the window, and a G1 that faces forward from it.
   when a file is opened or the webcam starts. Following it retargets the G1 from the body
   (track 0, its own world), and the window's G1 exports then give the body's file as
   their `source`.
+- **The training URDF is asked for once and remembered** (`alchemypose.settings`: a
+  `settings.json` of paths in the user's config folder, `ALCHEMYPOSE_CONFIG_DIR` to move
+  it). The BeyondMimic export asks the first time, checks the file is a training robot,
+  and then just saves; *Export → Training URDF for BeyondMimic…* changes it,
+  `ALCHEMYPOSE_TRAINING_URDF` overrides it, and `retarget --beyondmimic` uses it when
+  `--training-urdf` is left out. A SMPL-X model chosen in the window is remembered the
+  same way. The files are pointed at, never copied into the package. The tests get a
+  settings folder of their own each.
 - **A body saved beside its clip is loaded with it**: `dance.smplx.npz` next to
   `dance.mp4` (a file or a link), once the analysis is in, with no dialog when the
   model is found; the status bar says it was found beside the clip, or that the model

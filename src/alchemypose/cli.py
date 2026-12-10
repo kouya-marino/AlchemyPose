@@ -434,7 +434,8 @@ def retarget(
     ),
     training_urdf: Path | None = typer.Option(
         None, "--training-urdf", help="The URDF the policy is trained on (e.g. the G1 with Inspire hands): "
-        "its bodies and centres of mass are what --beyondmimic writes.",
+        "its bodies and centres of mass are what --beyondmimic writes. Default: the one the window remembers, "
+        "or ALCHEMYPOSE_TRAINING_URDF.",
     ),
     track: int = typer.Option(0, help="Which tracked person: 0 is whoever is on screen longest."),
     root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
@@ -500,9 +501,17 @@ def retarget(
     if npz_out is None and csv_out is None and bm_out is None:
         raise _fail("nothing to write: give --npz, --csv and/or --beyondmimic.")
     if bm_out is not None and training_urdf is None:
+        from alchemypose import settings
+
+        # The one remembered from the window (or ALCHEMYPOSE_TRAINING_URDF).
         # No fallback to the pinned model: it has no Inspire hands, so its
         # centres of mass, and every hand velocity, would be silently wrong.
-        raise _fail("--beyondmimic needs --training-urdf: the URDF the policy is trained on.")
+        training_urdf = settings.remembered(settings.TRAINING_URDF)
+        if training_urdf is None:
+            raise _fail(
+                "--beyondmimic needs --training-urdf: the URDF the policy is trained on "
+                "(or ALCHEMYPOSE_TRAINING_URDF, or choose it once in the window: Export → Training URDF…)."
+            )
     npz_out = _checked_output(npz_out, "--npz")
     csv_out = _checked_output(csv_out, "--csv")
     bm_out = _checked_output(bm_out, "--beyondmimic")

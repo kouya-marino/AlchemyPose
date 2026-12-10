@@ -79,14 +79,16 @@ MODEL_PLACES: tuple[str, ...] = (
 
 
 def find_model() -> Path | None:
-    """The user's own SMPL-X model where it is usually put: ``ALCHEMYPOSE_SMPLX_MODEL``, then ``MODEL_PLACES``.
+    """The user's own SMPL-X model: ``ALCHEMYPOSE_SMPLX_MODEL``, the one chosen before, then ``MODEL_PLACES``.
 
     Only ever a file the user downloaded: nothing is fetched.
     """
-    import os
+    from alchemypose import settings
 
-    named = os.environ.get("ALCHEMYPOSE_SMPLX_MODEL")
-    for place in ((named,) if named else ()) + MODEL_PLACES:
+    chosen = settings.remembered(settings.SMPLX_MODEL)       # the environment variable, or the one chosen before
+    if chosen is not None:
+        return chosen
+    for place in MODEL_PLACES:
         path = Path(place).expanduser()
         if path.is_dir():
             path = path / "SMPLX_NEUTRAL.npz"

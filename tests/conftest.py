@@ -57,3 +57,19 @@ import sys
 ORT_ALREADY_IMPORTED = "onnxruntime" in sys.modules
 
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
+# The user's remembered choices (``alchemypose.settings``) live in their config
+# folder; no test may read or overwrite them, and none may see what an earlier
+# test chose. A fresh folder for every test (and one for the run, for anything
+# outside a test).
+import tempfile  # noqa: E402
+
+import pytest  # noqa: E402
+
+os.environ.setdefault("ALCHEMYPOSE_CONFIG_DIR", tempfile.mkdtemp(prefix="alchemypose-test-config-"))
+os.environ.pop("ALCHEMYPOSE_TRAINING_URDF", None)
+
+
+@pytest.fixture(autouse=True)
+def _own_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALCHEMYPOSE_CONFIG_DIR", str(tmp_path_factory.mktemp("config")))

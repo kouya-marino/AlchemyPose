@@ -718,9 +718,14 @@ class MainWindow(QMainWindow):
             return
         from alchemypose.core.body_model import find_model
 
-        model = self._body_model_path or find_model() or self.body_model_prompt(self)
+        model = self._body_model_path or find_model()
         if model is None:
-            return
+            model = self.body_model_prompt(self)
+            if model is None:
+                return
+            from alchemypose import settings
+
+            settings.remember(settings.SMPLX_MODEL, model)
         self._body_model_path = model
         self._start_body_load(motion, model)
 
@@ -778,6 +783,29 @@ class MainWindow(QMainWindow):
             if had and self.body_follow_action.isChecked() and self.video.is_open:
                 self._retarget_current()
 
+    def _remembered_training_urdf(self) -> Path | None:
+        from alchemypose import settings
+
+        return settings.remembered(settings.TRAINING_URDF)
+
+    def _choose_training_urdf(self) -> Path | None:
+        """Ask for the training URDF, check it, and remember it for every later export (``None``: cancelled)."""
+        from alchemypose import settings
+        from alchemypose.robot.bodies import load_training_asset
+
+        urdf = self.training_urdf_prompt(self)
+        if urdf is None:
+            return None
+        try:
+            load_training_asset(urdf)
+        except TrainingAssetError as exc:
+            self.reporter.error("Not a training URDF for the G1", str(exc))
+            return None
+        settings.remember(settings.TRAINING_URDF, urdf)
+        self._training_urdf = urdf
+        self.set_status(f"BeyondMimic exports use {urdf.name} from now on (Export → Training URDF… to change it).")
+        return urdf
+
     def _build_export_menu(self) -> None:
         menu = self.menuBar().addMenu("Export")
         self.export_actions: dict[str, QAction] = {}
@@ -789,6 +817,11 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _checked=False, s=suffix, f=file_filter: self._export(s, f))
             menu.addAction(action)
             self.export_actions[suffix] = action
+        menu.addSeparator()
+        self.training_urdf_action = QAction("Training URDF for BeyondMimic…", self)
+        self.training_urdf_action.setToolTip("The robot your policy is trained on (e.g. the G1 with Inspire hands)")
+        self.training_urdf_action.triggered.connect(self._choose_training_urdf)
+        menu.addAction(self.training_urdf_action)
 
     def _export(self, suffix: str, file_filter: str) -> None:
         """Ask where it should go, then write it.
@@ -803,9 +836,9 @@ class MainWindow(QMainWindow):
             return
         if suffix == "bm.npz":
             # Which robot the policy is trained on decides the bodies and their
-            # centres of mass; there is no default (the app has no settings
-            # store to remember it in, so it is asked each time).
-            urdf = self.training_urdf_prompt(self)
+            # centres of mass. It is the user's own file, so it is asked for
+            # once and remembered (``alchemypose.settings``), never shipped.
+            urdf = self._training_urdf or self._remembered_training_urdf() or self._choose_training_urdf()
             if urdf is None:
                 return
             self._training_urdf = urdf

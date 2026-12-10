@@ -491,7 +491,12 @@ and for the 30 bodies in **Isaac's body order** `body_pos_w` (link frames),
 for a 918-frame clip, on the same 50 Hz inputs, the poses agree to 0.8 µm and the
 velocities to 5e-6 m/s and 7e-6 rad/s; from the CSV end to end, to a median of 1e-6, the
 largest differences (0.02 m/s, 0.08 rad/s) being BeyondMimic's own float32 resampling.
-The Export menu has it too (*G1 motion for BeyondMimic (.npz)…*), and asks for the URDF.
+The Export menu has it too (*G1 motion for BeyondMimic (.npz)…*). It asks for the URDF
+the first time and remembers it, as the command line's `--training-urdf` default too
+(*Export → Training URDF for BeyondMimic…* changes it; `ALCHEMYPOSE_TRAINING_URDF`
+overrides it). The file is pointed at, never copied: it is yours, and it is not shipped
+here. Remembered choices are in `settings.json` in your config folder
+(`~/.config/alchemypose` on Linux).
 
 Two limits. The file belongs to one training asset: the body order and the centres of
 mass come from the URDF given with `--training-urdf` — for a G1 with Inspire hands, each
@@ -878,16 +883,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 822 tests. On a machine with the weights cached they
+At the time of writing that is 829 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-820 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+827 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 804 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 811 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode
