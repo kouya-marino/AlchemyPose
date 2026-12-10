@@ -716,6 +716,17 @@ def test_retarget_writes_beyondmimics_training_npz_for_the_urdf_given(_retarget_
         assert data["fps"].tolist() == [50] and data["body_lin_vel_w"].shape[1:] == (30, 3)
 
 
+def test_retarget_uses_the_training_urdf_the_window_remembers(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose import settings
+
+    urdf = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf"
+    settings.remember(settings.TRAINING_URDF, urdf)
+    out = tmp_path / "dance_bm.npz"
+    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--beyondmimic", str(out)])
+    assert result.exit_code == 0, result.output
+    assert out.exists()
+
+
 def test_retarget_analyses_with_the_detector_interval_asked_for(  # type: ignore[no-untyped-def]
     _retarget_stubs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

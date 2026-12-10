@@ -75,17 +75,39 @@ def standing(person: PersonPose, threshold: float) -> F32 | None:
     return world
 
 
+def _offsets(people: tuple[PersonPose, ...], selection: KeypointSelection) -> dict[int, float]:
+    """Where along x each drawn person stands: spread, centred, so one person sits at the origin."""
+    chosen = range(len(people)) if selection.persons is None else sorted(selection.persons)
+    present = [i for i in chosen if 0 <= i < len(people) and people[i].keypoints_3d is not None]
+    centre = (len(present) - 1) / 2.0
+    return {index: (position - centre) * PERSON_SPACING_M for position, index in enumerate(present)}
+
+
+def hips_at(
+    result: PoseResult | None, selection: KeypointSelection, threshold: float, person: int
+) -> tuple[float, float] | None:
+    """Where ``person``'s hips are drawn on the floor (x, y), or ``None`` if they are not drawn."""
+    if result is None or not result.frames:
+        return None
+    people = result.frames[0].people
+    offsets = _offsets(people, selection)
+    if person not in offsets:
+        return None
+    world = standing(people[person], threshold)
+    if world is None:
+        return None
+    hips = (world[11] + world[12]) / 2
+    return float(hips[0] + offsets[person]), float(hips[1])
+
+
 def build(result: PoseResult | None, selection: KeypointSelection, threshold: float) -> Geometry:
     """Geometry for the first frame of ``result``, under the canvas's own visibility rules."""
     if result is None or not result.frames:
         return Geometry.nothing()
     topology = result.topology
     people = result.frames[0].people
-    chosen = range(len(people)) if selection.persons is None else sorted(selection.persons)
-    present = [i for i in chosen if 0 <= i < len(people) and people[i].keypoints_3d is not None]
-    # Spread only the people actually drawn, centred, so one person sits at the origin.
-    centre = (len(present) - 1) / 2.0
-    offsets = {index: (position - centre) * PERSON_SPACING_M for position, index in enumerate(present)}
+    offsets = _offsets(people, selection)
+    present = list(offsets)
 
     seg: list[F32] = []
     seg_c: list[tuple[float, float, float, float]] = []

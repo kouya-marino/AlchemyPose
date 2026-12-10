@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.6.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.7.0-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.6.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.7.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,8 +55,22 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.6.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.7.0`, and the subcommands further down do the same
 work with no window at all.
+
+Long jobs — a clip's analysis, the G1's retarget, loading the G1 or a fitted body — show
+a progress bar at the right of the status bar, with frames done and roughly how long is
+left. `alchemypose --verbose` (or `-v`) also logs each step and how long it took to the
+terminal it was started from:
+
+```console
+$ alchemypose -v
+13:04:50  Analysing the clip (3D) ...
+13:04:53  Analysing the clip (3D): 128/1272 frames (10%), 2.8 s
+...
+13:05:20  Analysing the clip (3D): done in 30.1 s · 1272 frames
+13:05:21  Loading the body from smplx_track_2.npz: done in 0.6 s · 1257 frames, fit 19.8 cm RMS
+```
 
 From source instead, if you have access to the repository:
 
@@ -477,7 +491,12 @@ and for the 30 bodies in **Isaac's body order** `body_pos_w` (link frames),
 for a 918-frame clip, on the same 50 Hz inputs, the poses agree to 0.8 µm and the
 velocities to 5e-6 m/s and 7e-6 rad/s; from the CSV end to end, to a median of 1e-6, the
 largest differences (0.02 m/s, 0.08 rad/s) being BeyondMimic's own float32 resampling.
-The Export menu has it too (*G1 motion for BeyondMimic (.npz)…*), and asks for the URDF.
+The Export menu has it too (*G1 motion for BeyondMimic (.npz)…*). It asks for the URDF
+the first time and remembers it, as the command line's `--training-urdf` default too
+(*Export → Training URDF for BeyondMimic…* changes it; `ALCHEMYPOSE_TRAINING_URDF`
+overrides it). The file is pointed at, never copied: it is yours, and it is not shipped
+here. Remembered choices are in `settings.json` in your config folder
+(`~/.config/alchemypose` on Linux).
 
 Two limits. The file belongs to one training asset: the body order and the centres of
 mass come from the URDF given with `--training-urdf` — for a G1 with Inspire hands, each
@@ -498,6 +517,13 @@ the video:
 $ alchemypose retarget smplx.npz --body-model ~/body_models/smplx --npz dance_g1.npz
 ```
 
+`--body-model` can be left out once the model is where it is looked for: the file (or
+folder) named by `ALCHEMYPOSE_SMPLX_MODEL`, `body_models/smplx/SMPLX_NEUTRAL.npz` in the
+folder you work in, or `~/body_models/smplx/SMPLX_NEUTRAL.npz`. Nothing is ever
+downloaded. In a clone of this repository, `body_models/` (a folder or a link to one) and
+every `.npz` and `.pkl` are ignored by git, and the package is built from `src/` alone,
+so a model kept there can be neither committed by accident nor published.
+
 The file is the `smplx.npz` PromptHMR's pipeline writes (`root_orient`, `pose_body`,
 `betas`, `trans`, `mocap_frame_rate`; one person, a gravity-aligned world with z up).
 `--body-model` is the SMPL-X model itself — `SMPLX_NEUTRAL.npz`, or its folder — which
@@ -507,9 +533,12 @@ Its plain arrays are read with numpy, pickle never enabled (the `.pkl` twin is r
 the joints and the toes and heels come from this package's own forward kinematics, and
 nothing imports the `smplx` package, which carries the same licence. Everything after
 that is the same retarget, slow-down and files as from a video, BeyondMimic's included;
-a planted foot is judged by its speed in the world rather than in an image. The
-retargeted file says nothing about the frame the motion starts at: PromptHMR's starts at
-the video's first.
+a planted foot is judged by its speed in the world rather than in an image. The body's
+world has gravity on z but its own idea of forward, so it is turned about the vertical
+until the dancer's median facing is forward, as a video's is (4.6.0 did not, and its G1
+faced wherever the fit's x axis pointed: 163° away on the men's clip). The retargeted
+file says nothing about the frame the motion starts at: PromptHMR's starts at the
+video's first.
 
 Measured on the two Awa Odori clips, the same G1 retarget from each source, exported at
 3 rad/s and checked in MuJoCo with the Inspire-hand model:
@@ -521,7 +550,21 @@ Measured on the two Awa Odori clips, the same G1 retarget from each source, expo
 
 The men's deep, knees-out crouch comes through, and the women's hands meet overhead.
 Retargeted by GMR from the same SMPL-X, those hands go through each other in half the
-frames; here they stop at contact. The window does not show an SMPL-X body yet.
+frames; here they stop at contact.
+
+**In the window.** A body saved beside its clip as `<clip name>.smplx.npz` (a file, or a
+link to PromptHMR's) is loaded with it, once the clip's analysis is in: open `dance.mp4`
+with `dance.smplx.npz` next to it and the body is there. Otherwise, with the clip the
+body was fitted to open, *Body → Load SMPL-X body for this clip…* asks for the motion file — and for your model only if it is in none of
+the places above, then once a session. The body is
+drawn in the 3D panel at the frame on screen, see-through, over the skeleton the video
+gave — turned onto it by one rotation for the whole clip, fitted on the frames both
+have, so what still differs is the difference between the two reconstructions (the
+status bar gives the fit's miss; with no 3D in the clip, the body simply faces you).
+*G1 follows the body* retargets the robot from it instead of from the video's 3D, and
+the G1 exports then name the body's file as their source. A body at another frame rate
+than the clip is refused, and it is dropped when another file is opened. The mesh is
+drawn only: it is in no export.
 
 **Many clips at once.** `retarget-batch` writes what `retarget --npz` writes, one
 `<video name>.g1.npz` per clip, for every video given or found in the folders given:
@@ -840,16 +883,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 804 tests. On a machine with the weights cached they
+At the time of writing that is 829 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-802 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+827 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 786 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 811 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

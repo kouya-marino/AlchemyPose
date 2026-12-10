@@ -70,6 +70,33 @@ _MODEL_ARRAYS: dict[str, tuple[int | None, ...]] = {
 }
 
 
+#: Where ``find_model`` looks for the user's SMPL-X model, after ``ALCHEMYPOSE_SMPLX_MODEL``.
+MODEL_PLACES: tuple[str, ...] = (
+    "body_models/smplx/SMPLX_NEUTRAL.npz",          # in the folder you work in (this repository ignores it)
+    "~/body_models/smplx/SMPLX_NEUTRAL.npz",
+    "~/body_models/SMPLX_NEUTRAL.npz",
+)
+
+
+def find_model() -> Path | None:
+    """The user's own SMPL-X model: ``ALCHEMYPOSE_SMPLX_MODEL``, the one chosen before, then ``MODEL_PLACES``.
+
+    Only ever a file the user downloaded: nothing is fetched.
+    """
+    from alchemypose import settings
+
+    chosen = settings.remembered(settings.SMPLX_MODEL)       # the environment variable, or the one chosen before
+    if chosen is not None:
+        return chosen
+    for place in MODEL_PLACES:
+        path = Path(place).expanduser()
+        if path.is_dir():
+            path = path / "SMPLX_NEUTRAL.npz"
+        if path.is_file():
+            return path
+    return None
+
+
 def _wholebody_index() -> dict[str, int]:
     return {name: i for i, name in enumerate(KEYPOINT_NAMES)}
 
@@ -258,6 +285,22 @@ def skin(model: BodyModel, posed: Posed, vertices: NDArray[np.int64] | None = No
     return np.asarray(np.einsum("nj,tnja->tna", weights, moved))
 
 
+def skin_frame(model: BodyModel, posed: Posed, frame: int) -> F64:
+    """``(V, 3)``: the whole mesh at one frame, as ``skin`` gives it, by blending the joints' matrices.
+
+    Each vertex's transform is its weights times the joints' (rotation, and
+    translation less the rotated rest joint): one ``(V, 55) @ (55, 12)``
+    product, 0.6 ms for SMPL-X's 10,475 vertices, so a viewer can pose the
+    mesh frame by frame instead of holding every frame's.
+    """
+    rotations = posed.transforms[frame, :, :3, :3]
+    shift = posed.transforms[frame, :, :3, 3] - np.einsum("jab,jb->ja", rotations, posed.rest_joints)
+    blended = model.weights @ np.concatenate([rotations.reshape(JOINTS, 9), shift], axis=1)   # (V, 12)
+    return np.asarray(
+        np.einsum("vab,vb->va", blended[:, :9].reshape(-1, 3, 3), posed.rest_vertices) + blended[:, 9:]
+    )
+
+
 def wholebody(model: BodyModel, posed: Posed) -> tuple[F64, NDArray[np.float32]]:
     """``(T, 133, 3)`` COCO-WholeBody points in the motion's world, and the ``(133,)`` scores (1 or 0)."""
     count = len(posed.transforms)
@@ -297,3 +340,22 @@ def to_frames(model: BodyModel, motion: BodyMotion, first_frame: int = 0) -> tup
         )
         for t in range(motion.frames)
     )
+
+
+def facing_world(points: F64) -> F64:
+    """The rotation about the vertical that turns the dancer's median facing to +x (forward).
+
+    A fitted body's world has gravity on z, but its x axis points wherever the
+    fit chose: PromptHMR's put an Awa Odori dancer 163 degrees from it, so the
+    G1 exported from it faced backwards. A video's 3D is turned so that
+    forward is towards the camera, which a dancer mostly faces; this turns a
+    fitted body so that forward is where it mostly faces, by the circular
+    median of its hips' facing. ``points`` are ``wholebody`` points, z up.
+    """
+    at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
+    left = points[:, at["left_hip"]] - points[:, at["right_hip"]]
+    forward = np.cross(left, np.array([0.0, 0.0, 1.0]))       # left x up = forward
+    heading = np.arctan2(forward[:, 1], forward[:, 0])
+    mean = float(np.arctan2(np.sin(heading).sum(), np.cos(heading).sum()))
+    c, s = np.cos(-mean), np.sin(-mean)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])

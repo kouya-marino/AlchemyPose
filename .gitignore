@@ -22,6 +22,14 @@ test-data/
 *.npy
 *.npz
 
+# ─── Body models (SMPL, SMPL-X) ──────────────────────────────────────────────
+# Licensed by the Max Planck Institute to each registered user, for
+# non-commercial research, and never to be redistributed: keep your copy here
+# (body_models/smplx/SMPLX_NEUTRAL.npz) or anywhere else, but it must never be
+# committed or published. The .npz is caught above; the .pkl twins here.
+/body_models
+*.pkl
+
 # ─── Docs ────────────────────────────────────────────────────────────────────
 # Design specs and implementation plans are working artefacts of how this was
 # built, not documentation of what it is. They stay local: the sibling Alchemy

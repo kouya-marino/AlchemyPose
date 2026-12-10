@@ -211,3 +211,47 @@ def test_the_beyondmimic_export_asks_for_the_training_urdf_and_writes_its_bodies
     assert out.exists() and "Wrote" in window.status
     with np.load(out) as data:
         assert data["fps"].tolist() == [50] and data["body_quat_w"].shape[1:] == (30, 4)
+
+
+def test_the_training_urdf_is_asked_once_then_remembered(qtbot, reporter, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.gui.main_window import MainWindow
+    from alchemypose.robot.retarget import Retargeter, RobotMotion
+
+    urdf = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf"
+    asked: list[bool] = []
+
+    def window() -> MainWindow:
+        made = MainWindow(reporter=reporter, engine_factory=lambda: None)  # type: ignore[arg-type,return-value]
+        qtbot.addWidget(made)
+        count = 10
+        q = np.zeros((count, 29))
+        made.robot.robot = G1
+        made.robot.dance = RobotMotion(
+            G1.joint_names, np.arange(count) / 30.0, q, np.tile(np.eye(3), (count, 1, 1)),
+            np.full(count, Retargeter(G1).sole_height(q[0], np.eye(3))), np.ones(count, dtype=bool),
+            np.zeros(count), np.eye(3),
+        )
+        made.training_urdf_prompt = lambda _parent: asked.append(True) or urdf  # type: ignore[assignment,func-returns-value]
+        return made
+
+    first = window()
+    first.save_prompt.ask = lambda *_args: tmp_path / "a.bm.npz"  # type: ignore[method-assign]
+    first._export("bm.npz", "*.npz")
+    assert asked == [True] and (tmp_path / "a.bm.npz").exists()
+    later = window()                                       # another session: remembered, not asked
+    later.save_prompt.ask = lambda *_args: tmp_path / "b.bm.npz"  # type: ignore[method-assign]
+    later._export("bm.npz", "*.npz")
+    assert asked == [True] and (tmp_path / "b.bm.npz").exists()
+
+
+def test_a_urdf_that_is_not_a_training_robot_is_not_remembered(qtbot, reporter, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose import settings
+    from alchemypose.gui.main_window import MainWindow
+
+    window = MainWindow(reporter=reporter, engine_factory=lambda: None)  # type: ignore[arg-type,return-value]
+    qtbot.addWidget(window)
+    wrong = tmp_path / "arm.urdf"
+    wrong.write_text('<robot name="arm"><link name="base"/></robot>')
+    window.training_urdf_prompt = lambda _parent: wrong  # type: ignore[assignment]
+    assert window._choose_training_urdf() is None
+    assert settings.remembered(settings.TRAINING_URDF) is None

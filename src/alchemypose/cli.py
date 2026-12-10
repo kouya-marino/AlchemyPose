@@ -265,6 +265,9 @@ def _default(
         is_eager=True,
         callback=_version_and_exit,
     ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Log each step (analysis, retarget, loading) with its timing to the terminal."
+    ),
 ) -> None:
     """Open the window when no subcommand is given.
 
@@ -288,6 +291,10 @@ def _default(
     ``gui()`` is called rather than reimplemented so the bare command and
     ``alchemypose gui`` cannot come to mean different things.
     """
+    if verbose:
+        import logging
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     if ctx.invoked_subcommand is not None:
         return
     gui()
@@ -427,7 +434,8 @@ def retarget(
     ),
     training_urdf: Path | None = typer.Option(
         None, "--training-urdf", help="The URDF the policy is trained on (e.g. the G1 with Inspire hands): "
-        "its bodies and centres of mass are what --beyondmimic writes.",
+        "its bodies and centres of mass are what --beyondmimic writes. Default: the one the window remembers, "
+        "or ALCHEMYPOSE_TRAINING_URDF.",
     ),
     track: int = typer.Option(0, help="Which tracked person: 0 is whoever is on screen longest."),
     root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
@@ -455,8 +463,8 @@ def retarget(
     ),
     body_model: Path | None = typer.Option(
         None, "--body-model",
-        help="Your SMPL-X model (SMPLX_NEUTRAL.npz, or its folder), for an SMPL-X motion. "
-        "Licensed by MPI; download it yourself from smpl-x.is.tue.mpg.de.",
+        help="Your SMPL-X model (SMPLX_NEUTRAL.npz, or its folder), for an SMPL-X motion; found by itself "
+        "in ALCHEMYPOSE_SMPLX_MODEL or ~/body_models/smplx/. Licensed by MPI: download it yourself.",
     ),
 ) -> None:
     """Retarget a video, or a fitted SMPL-X motion, onto the Unitree G1 and write reference motion.
@@ -468,7 +476,14 @@ def retarget(
         raise _fail(f"{path} not found.")
     smplx_input = path.suffix.lower() == ".npz"
     if smplx_input and body_model is None:
-        raise _fail("an SMPL-X motion needs --body-model: the SMPLX_NEUTRAL.npz you downloaded from MPI.")
+        from alchemypose.core.body_model import find_model
+
+        body_model = find_model()
+        if body_model is None:
+            raise _fail(
+                "an SMPL-X motion needs your SMPL-X model: --body-model PATH, ALCHEMYPOSE_SMPLX_MODEL, "
+                "or SMPLX_NEUTRAL.npz in ~/body_models/smplx/ (downloaded from MPI yourself)."
+            )
     if body_model is not None and not smplx_input:
         raise _fail("--body-model is for an SMPL-X motion (.npz); a video needs none.")
     if root not in ("fixed", "planted"):
@@ -486,9 +501,17 @@ def retarget(
     if npz_out is None and csv_out is None and bm_out is None:
         raise _fail("nothing to write: give --npz, --csv and/or --beyondmimic.")
     if bm_out is not None and training_urdf is None:
+        from alchemypose import settings
+
+        # The one remembered from the window (or ALCHEMYPOSE_TRAINING_URDF).
         # No fallback to the pinned model: it has no Inspire hands, so its
         # centres of mass, and every hand velocity, would be silently wrong.
-        raise _fail("--beyondmimic needs --training-urdf: the URDF the policy is trained on.")
+        training_urdf = settings.remembered(settings.TRAINING_URDF)
+        if training_urdf is None:
+            raise _fail(
+                "--beyondmimic needs --training-urdf: the URDF the policy is trained on "
+                "(or ALCHEMYPOSE_TRAINING_URDF, or choose it once in the window: Export → Training URDF…)."
+            )
     npz_out = _checked_output(npz_out, "--npz")
     csv_out = _checked_output(csv_out, "--csv")
     bm_out = _checked_output(bm_out, "--beyondmimic")
@@ -512,13 +535,15 @@ def retarget(
 
     try:
         if smplx_input and body_model is not None:
-            from alchemypose.core.body_model import BodyModel, BodyMotion, to_frames
+            from alchemypose.core.body_model import BodyModel, BodyMotion, facing_world, to_frames
 
             # A fitted body is in a gravity-aligned world already (z up), and
-            # smooth: no keypoint smoothing, and no estimate of which way is up.
+            # smooth: no keypoint smoothing, and no estimate of which way is up;
+            # only turned so that it faces forward, as a video's dancer does.
             fitted = BodyMotion.load(path)
             frames, fps = to_frames(BodyModel.load(body_model), fitted), fitted.fps
-            to_world: np.ndarray | None = np.eye(3)
+            points = np.stack([np.asarray(f.people[0].keypoints_3d, dtype=np.float64) for f in frames])
+            to_world: np.ndarray | None = facing_world(points)
         else:
             reader = open_video(path)
             try:

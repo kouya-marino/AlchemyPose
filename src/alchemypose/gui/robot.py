@@ -92,8 +92,11 @@ class RobotController(QObject):
 
         threading.Thread(target=run, name="alchemypose-g1-model", daemon=True).start()
 
-    def retarget(self, frames: tuple[PoseFrame, ...], track_id: int) -> None:
-        """Retarget ``track_id`` through ``frames`` in the background; supersedes any run in flight."""
+    def retarget(self, frames: tuple[PoseFrame, ...], track_id: int, to_world: np.ndarray | None = None) -> None:
+        """Retarget ``track_id`` through ``frames`` in the background; supersedes any run in flight.
+
+        ``to_world`` is for a source already in a gravity-aligned world (a fitted body); see ``Retargeter.retarget``.
+        """
         robot = self.robot
         if robot is None:
             return
@@ -119,7 +122,7 @@ class RobotController(QObject):
                     if done % 10 == 0 or done == total:
                         self.progress.emit(done, total)
 
-                dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick)
+                dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick, to_world=to_world)
                 path = retargeter.dense_path(dance)
                 shown = timed(path, retargeter, max_speed, stretch)
             except _Superseded:

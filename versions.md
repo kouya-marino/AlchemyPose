@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.7.0 — the fitted body in the window · 4.7.0 · 2026-12-10
+
+A fitted SMPL-X body can be loaded beside its clip and is drawn in the 3D panel over
+the video's own skeleton, so the two reconstructions can be compared frame by frame;
+the G1 can follow either. And a G1 made from SMPL-X now faces forward.
+
 ### v4.6.0 — from a fitted body · 4.6.0 · 2026-12-10
 
 The G1 can be retargeted from SMPL-X — a body fitted to the video over time by a model
