@@ -9,6 +9,37 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.7.0] — 2026-12-10
+
+The fitted body in the window, and a G1 that faces forward from it.
+
+### Added
+
+- **Body menu.** *Load SMPL-X body for this clip…* (the motion, and once a session the
+  user's SMPL-X model), *Show the body in 3D*, *G1 follows the body*, *Remove the body*.
+  The body is drawn in the 3D panel at the clip frame on screen, see-through, with
+  two-sided lighting baked into its vertex colours, over the skeleton of the person the
+  G1 follows. It is turned onto the video's 3D by one proper rotation for the clip
+  (`gui.body.fit_rotation`, fitted on shoulders to ankles, hips centred; the RMS miss is
+  in the status bar: 19.8 and 16.5 cm on the two Awa Odori clips, most of it RTMW3D's own
+  depth); with no 3D to fit, it faces the viewer. Refused at another frame rate; dropped
+  when a file is opened or the webcam starts. Following it retargets the G1 from the body
+  (track 0, its own world), and the window's G1 exports then give the body's file as
+  their `source`.
+- `core.body_model.skin_frame`: one frame's mesh by blended joint matrices, 0.6 ms for
+  SMPL-X's 10,475 vertices, the same as `skin`.
+- `gui.view3d.geometry.hips_at`, `Skeleton3DView.set_body` / `last_body`,
+  `RobotController.retarget(..., to_world=...)`.
+
+### Fixed
+
+- **4.6.0's SMPL-X G1 faced wherever the fit's x axis pointed** — 163° from forward on the
+  men's Awa Odori clip, 135° on the women's. The body's world is now turned about the
+  vertical so that its median facing is forward (`core.body_model.facing_world`), as a
+  video's is; root yaw from SMPL-X is now −0.8° and −3.2° against 1.6° and −16.6° from
+  the video. The joint angles are the same to float rounding (a median of 4e-9 rad; 58
+  of 1032 frames of the women's clip settle an arm on a different near-equal solution).
+
 ## [4.6.0] — 2026-12-10
 
 A fitted SMPL-X body as the source, in place of the video's own 3D.
@@ -1045,7 +1076,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.6.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.7.0...HEAD
+[4.7.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.6.0...v4.7.0
 [4.6.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.5.0...v4.6.0
 [4.5.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...v4.5.0
 [4.4.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...v4.4.1
