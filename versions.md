@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.5.0 — legs that stay apart and bend forward · 4.5.0 · 2026-12-10
+
+The G1's legs are kept out of each other, and a hip turns its leg no further than a
+person's, so a foot misread toes backwards no longer winds the leg round and locks the
+knee straight. Measured on Awa Odori clips, where both had gone wrong.
+
 ### v4.4.1 — three times faster, to the bit · 4.4.1 · 2026-12-10
 
 The same files, made faster: the retarget solver does its arithmetic in fewer and

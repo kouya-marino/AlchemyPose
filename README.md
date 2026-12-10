@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.4.1-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.5.0-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.4.1 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.5.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.4.1`, and the subcommands further down do the same
+`alchemypose --version` prints `4.5.0`, and the subcommands further down do the same
 work with no window at all.
 
 From source instead, if you have access to the repository:
@@ -305,6 +305,10 @@ model's angle.) The robot's own body is in the way of some of a dancer's moves �
 chest is 15 cm deep and its arms short — so each arm (shoulder, upper arm, forearm and
 hand, as spheres) is kept out of its torso, head, hips and thighs and out of the other
 arm, a hand against the body by turning its wrist, two arms against each other by both.
+The legs are kept out of each other too (thighs, shins and feet, as spheres), moved
+apart at the hips, and a dancer's knees that cross are asked for no closer than the
+robot's can be. Each hip turns its leg no further than a person's — 60° out, 45° in —
+though the G1's turns 158°.
 The hands are sized as the **Inspire RH56DFQ** many G1s carry (fingers open, fitted to
 the collision meshes of Unitree's own Inspire-hand model: 26 cm from the wrist, thumb
 standing 12 cm off the palm) — far longer than the rubber stub the drawn model ends in;
@@ -318,6 +322,27 @@ human — arms and legs hanging straight — comes out as the robot's own neutra
 within 3 mm. As danced, the fastest joint (the left shoulder's pitch) peaks at 15 rad/s,
 five times the 3.0 rad/s limit, so the robot's version runs 26.6 s. Where the dancer's
 foot is planted, the G1's sole is level to a median 0.1°, and no sole tilts past 10°.
+
+*Corrected in 4.5.0:* two Awa Odori tutorial clips (men's and women's, 53 s and 43 s)
+showed what 4.4 did with the legs. Nothing kept them out of each other: in the women's
+"knees inward" step the knees and thighs went up to 8 cm into each other in 37% of
+frames, the men's in 9%. And on the men's clip, a lifted foot read toes backwards at
+13.6 s turned the right hip round to its 158° limit over ten frames; the knee, no
+longer able to bend forwards, stayed locked straight for most of the rest of the clip
+while the dancer's was bent. Hip yaw is now held to a person's range, a leg stuck at a
+knee or yaw limit is solved again from rest (as the shoulders already were), and the
+legs are kept apart. Exported and checked in MuJoCo with Unitree's Inspire-hand model:
+
+| clip | frames with legs touching, 4.4 → 4.5 | knee locked straight (clip frames), 4.4 → 4.5 | slowed to 3 rad/s, 4.4 → 4.5 |
+|---|---|---|---|
+| Awa Odori, men's | 210 → 0 | 28% → 2.6% | 1.66× → 1.66× |
+| Awa Odori, women's | 818 → 0 | 0% → 0.2% | 1.90× → 2.01× |
+
+On the three street-dance clips the legs never touched. The arms are not what this
+changes, but they move with it: frames touching 26 → 39, 194 → 164 and 101 → 116, the
+same moments as before. Where an arm reaches across the chest, which arm pose the solve
+keeps can flip with any small change elsewhere; on the reference clip the hip-yaw limit
+alone does it.
 
 *Corrected in 4.1.2:* through 4.1.1 the G1's left arm went through its own chest as the
 dancer swung an arm across theirs, at 5.3–6.1 s — elbow and forearm up to 10 cm inside
@@ -777,14 +802,14 @@ pytest tests/integration -m models    # skipped unless weights are cached
 ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs Isaac's output
 ```
 
-At the time of writing that is 789 tests. On a machine with the weights cached they
+At the time of writing that is 794 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-787 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` set. Two are marked `golden`:
+792 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files) the same Linux run reports 772 passed and 17
+weights (and without the golden files) the same Linux run reports 777 passed and 17
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

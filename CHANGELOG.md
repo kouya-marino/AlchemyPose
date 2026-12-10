@@ -9,6 +9,41 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.5.0] — 2026-12-10
+
+The G1's legs: kept out of each other, and never wound round.
+
+### Fixed
+
+- **A leg wound round at the hip.** The G1's hip yaw turns 158° each way. On an Awa
+  Odori clip, a lifted foot read toes backwards (heel-to-toe 116–150° from forward at
+  13–14 s) turned the right hip round to that limit over ten frames; the knee, no longer
+  able to bend forwards, stayed locked at −5° for most of the remaining 40 s while the
+  dancer's was bent. The retarget now holds hip yaw to a person's range
+  (`HIP_YAW_OUT_DEG` 60, `HIP_YAW_IN_DEG` 45; the SMPL-X fit of the same clip stays
+  within 36), and a frame whose knee or hip yaw is at a limit is solved again from the
+  legs at rest, keeping the legs only if clearly closer — as the shoulders already were.
+  Knee locked straight: 28% → 2.6% of the men's clip, 9% → 2.6% of a street-dance clip.
+- **Legs through each other.** Nothing kept them apart: in the women's "knees inward"
+  step the knees and thighs went up to 8.4 cm into each other in 37% of frames.
+  `LEG_SPHERES` (thigh, shin and foot, fitted to the leg meshes) are now kept apart,
+  left from right, pushed along the pelvis's left-right axis by hip pitch and roll only
+  (along the line between the spheres the push turned round once a knee passed the
+  other's centre and drove the legs on through each other; with the knee free to help, a
+  leg escaped by folding to 110° for a frame). And knee and ankle targets that cross are
+  opened sideways to the gap the robot's legs keep (`LEG_TARGET_GAP_M`): a crossing
+  target left in place was reached by turning the thighs out, feet in. Exported and
+  checked in MuJoCo with the Inspire-hand model, frames with the legs touching:
+  210 → 0 (men's clip), 818 → 0 (women's).
+
+### Changed
+
+- `Retargeter.intrusion(q, legs=False)`: the arms, as before; `legs=True` counts a leg
+  against the other leg as well. The arm decisions use the arms alone.
+- Arm contacts move with the legs where an arm reaches across the chest (frames touching
+  on three street-dance clips: 26 → 39, 194 → 164, 101 → 116); the reference clip is
+  slowed 2.88× instead of 2.70× to reach 3 rad/s.
+
 ## [4.4.1] — 2026-12-10
 
 Faster, with the same output, and many clips at once.
@@ -976,7 +1011,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.5.0...HEAD
+[4.5.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...v4.5.0
 [4.4.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...v4.4.1
 [4.4.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...v4.3.1
