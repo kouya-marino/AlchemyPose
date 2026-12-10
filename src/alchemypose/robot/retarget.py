@@ -46,6 +46,7 @@ balanceable.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -113,6 +114,7 @@ SOLE_CORNERS: tuple[tuple[float, float, float], ...] = (
     (0.142, 0.038, -0.035), (0.142, -0.038, -0.035), (-0.066, 0.038, -0.035), (-0.066, -0.038, -0.035),
 )
 _SOLE_LINKS = ("left_ankle_roll_link", "right_ankle_roll_link")
+_SOLE_CORNERS_H = tuple(np.append(corner, 1.0) for corner in SOLE_CORNERS)
 
 #: Hip joint frames: where the robot's legs start.
 _HIPS = {"l": "left_hip_pitch_link", "r": "right_hip_pitch_link"}
@@ -318,12 +320,48 @@ TRAJECTORY_SIGMA_FRAMES = 1.5
 
 
 def _unit(v: F64) -> F64:
-    n = float(np.linalg.norm(v))
+    # What ``np.linalg.norm`` computes for a real vector — ``sqrt(v.dot(v))``,
+    # both correctly rounded — without its argument handling.
+    n = math.sqrt(float(v.dot(v)))
     return v / n if n > 1e-9 else np.zeros_like(v)
 
 
+def _cross(a: F64, b: F64) -> F64:
+    """``np.cross`` of 3-vectors, or of rows of them, without its overhead.
+
+    The same products and differences in the same order as ``np.cross``, so
+    the same bits. ``np.cross`` spends ~18 µs a call on argument handling, and
+    the solver called it 720,000 times on the 300-frame reference clip: half
+    of the retarget's time.
+    """
+    if a.ndim == 1 and b.ndim == 1:
+        return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+    a0, a1, a2 = a[..., 0], a[..., 1], a[..., 2]
+    b0, b1, b2 = b[..., 0], b[..., 1], b[..., 2]
+    out = np.empty(np.broadcast_shapes(a.shape, b.shape))
+    out[..., 0] = a1 * b2 - a2 * b1
+    out[..., 1] = a2 * b0 - a0 * b2
+    out[..., 2] = a0 * b1 - a1 * b0
+    return out
+
+
+def _dot_rows(rows: F64, v: F64) -> F64:
+    """``v @ row`` for each row, summed in the order a 1-D dot sums three terms.
+
+    ``rows @ v`` goes through BLAS, whose sum differs in the last bit from the
+    per-row dot it replaces in 86% of random cases; this does not.
+    """
+    return np.asarray(rows[:, 0] * v[0] + rows[:, 1] * v[1] + rows[:, 2] * v[2])
+
+
+def _homogeneous(offset: Any) -> F64:
+    return np.append(np.asarray(offset, dtype=np.float64), 1.0)
+
+
 def _ramp(score: float) -> float:
-    return float(np.clip((score - SCORE_FLOOR) / (SCORE_FULL - SCORE_FLOOR), 0.0, 1.0))
+    # ``min``/``max`` rather than ``np.clip``: the same value (a NaN stays NaN)
+    # at a tenth of the cost, over 155,000 calls on the reference clip.
+    return float(min(max((score - SCORE_FLOOR) / (SCORE_FULL - SCORE_FLOOR), 0.0), 1.0))
 
 
 def _inner_angle(kp: F64, a: int, b: int, c: int) -> float:
@@ -526,6 +564,13 @@ class Retargeter:
             if kind in END_SEGMENT_JOINTS:
                 joints = tuple(j for j in joints if END_SEGMENT_JOINTS[kind] in robot.joint_names[j])
             self._movers[name] = joints
+        # The same, as what the hot loops index with: per point its offset in
+        # homogeneous form, its movers as index arrays and its kind's weight.
+        self._points_h = {name: _homogeneous(offset) for name, (_link, offset) in self._points.items()}
+        self._movers_at = {name: np.array(joints, dtype=int) for name, joints in self._movers.items()}
+        self._planted_at = {name: np.array(joints, dtype=int) for name, joints in self._planted_movers.items()}
+        self._weight_of = {name: WEIGHTS[name.split("_", 1)[1]] for name in self._points}
+        self._waist_at = np.flatnonzero(self._waist)
         # Keeping out of the body moves the arm's own joints only: not the
         # waist or a leg to make way for a hand. And a hand only its wrist, as
         # for its target: pushed out by the whole arm, a hand turned towards
@@ -580,6 +625,11 @@ class Retargeter:
             side: tuple(j for j in movers if "ankle" in robot.joint_names[j])
             for side, movers in self._leg_movers.items()
         }
+        self._sphere_h = [_homogeneous(offset) for _link, offset, _radius, _movers in self._spheres]
+        self._sphere_at = [np.array(movers, dtype=int) for _link, _offset, _radius, movers in self._spheres]
+        self._arm_at = {side: np.array(movers, dtype=int) for side, movers in self._arm_movers.items()}
+        self._leg_at = {side: np.array(movers, dtype=int) for side, movers in self._leg_movers.items()}
+        self._ankle_at = {side: np.array(movers, dtype=int) for side, movers in self._ankle_movers.items()}
 
     def _straight_elbow(self, side: str) -> float:
         """The elbow angle at which this arm is straightest, found on the robot's own geometry."""
@@ -658,9 +708,9 @@ class Retargeter:
             slope = float(np.arctan2(heel_to_toe[2], np.linalg.norm(level))) - foot_bias
             slope = float(np.clip(slope, -FOOT_PITCH_MAX, FOOT_PITCH_MAX)) * (1.0 - planted)
             forward = _unit(level) * np.cos(slope) + np.array([0.0, 0.0, np.sin(slope)])
-            across = _unit(np.cross(np.array([0.0, 0.0, 1.0]), forward))
+            across = _unit(_cross(np.array([0.0, 0.0, 1.0]), forward))
             across = _unit(across)
-            foot = np.stack([forward, across, np.cross(forward, across)], axis=1)
+            foot = np.stack([forward, across, _cross(forward, across)], axis=1)
             # The foot's points hang from the robot's *current* ankle, so they
             # ask for the foot's angle and nothing else; the ankle target above
             # places the leg. Hung from the human's ankle, they also asked for
@@ -669,8 +719,8 @@ class Retargeter:
             # the floor pointed their toes down twice as far as the dancer's,
             # and a straight leg splayed wider than the ankle rolls (15 degrees)
             # could not be both there and flat.
-            link, offset = self._points[f"{s}_ankle"]
-            base = (poses[link] @ np.append(offset, 1.0))[:3]
+            link, _offset = self._points[f"{s}_ankle"]
+            base = (poses[link] @ self._points_h[f"{s}_ankle"])[:3]
             for part in FOOT_PARTS:
                 out[f"{s}_{part}"] = (base + foot @ rest.foot[f"{s}_{part}"], w_foot)
 
@@ -679,7 +729,7 @@ class Retargeter:
             up = _unit((kp[L_SHOULDER] + kp[R_SHOULDER]) / 2 - (kp[L_HIP] + kp[R_HIP]) / 2)
             across = kp[L_SHOULDER] - kp[R_SHOULDER]
             left = _unit(across - up * float(across @ up))
-            torso = np.stack([np.cross(left, up), left, up], axis=1)
+            torso = np.stack([_cross(left, up), left, up], axis=1)
             for s in "lr":
                 out[f"{s}_shoulder"] = (rest.waist + torso @ rest.torso_offsets[s], w_torso)
 
@@ -705,9 +755,9 @@ class Retargeter:
 
     def _arm_anchor(self, poses: dict[str, F64], s: str) -> F64:
         """Where side ``s``'s arm targets start: beside the current shoulder (see ``_Chain``)."""
-        link, offset = self._points[f"{s}_shoulder"]
+        link, _offset = self._points[f"{s}_shoulder"]
         return np.asarray(
-            (poses[link] @ np.append(offset, 1.0))[:3] + poses["torso_link"][:3, :3] @ self.rest.arm_anchor[s]
+            (poses[link] @ self._points_h[f"{s}_shoulder"])[:3] + poses["torso_link"][:3, :3] @ self.rest.arm_anchor[s]
         )
 
     def twist_hold(self, kp: F64, scores: Scores) -> F64:
@@ -792,8 +842,8 @@ class Retargeter:
         """
         out = {}
         for name, (goal, confidence) in goals.items():
-            link, offset = self._points[name]
-            p = (poses[link] @ np.append(offset, 1.0))[:3]
+            link, _offset = self._points[name]
+            p = (poses[link] @ self._points_h[name])[:3]
             jac = np.zeros((3, len(self.robot.actuated)))
             planted = plant[0] if name[0] == "l" else plant[1]
             if name in self._planted_movers:
@@ -801,14 +851,13 @@ class Retargeter:
                 # the foot turns about its ankle moves this point's error.
                 # A moving foot turns on its ankle joints; a planted one
                 # may turn the whole leg to stay level.
-                link, offset = self._points[f"{name[0]}_ankle"]
-                ankle = (poses[link] @ np.append(offset, 1.0))[:3]
-                movers = self._planted_movers[name] if planted >= PLANTED else self._movers[name]
-                for j in movers:
-                    jac[:, j] = np.cross(axes[j], p - ankle)
+                link, _offset = self._points[f"{name[0]}_ankle"]
+                ankle = (poses[link] @ self._points_h[f"{name[0]}_ankle"])[:3]
+                movers = self._planted_at[name] if planted >= PLANTED else self._movers_at[name]
+                jac[:, movers] = _cross(axes[movers], p - ankle).T
             else:
-                for j in self._movers[name]:
-                    jac[:, j] = np.cross(axes[j], p - origins[j])
+                movers = self._movers_at[name]
+                jac[:, movers] = _cross(axes[movers], p - origins[movers]).T
                 if name[2:] in ("elbow", "wrist"):
                     # These targets hang from the current shoulder, so
                     # they turn with the waist: the waist moves the point
@@ -818,9 +867,9 @@ class Retargeter:
                     # it — and the target with it (reference clip,
                     # 5.6-6.1 s: 37 degrees in one frame).
                     anchor = self._arm_anchor(poses, name[0])
-                    for j in map(int, np.flatnonzero(self._waist)):
-                        jac[:, j] = np.cross(axes[j], p - anchor)
-            axis_weights = np.full(3, WEIGHTS[name.split("_", 1)[1]] * confidence)
+                    waist = self._waist_at
+                    jac[:, waist] = _cross(axes[waist], p - anchor).T
+            axis_weights = np.full(3, self._weight_of[name] * confidence)
             if planted >= PLANTED and name in self._planted_movers:
                 # The pelvis frame's z is up, so a planted foot point's
                 # vertical miss is how far the sole is from level, and that
@@ -836,7 +885,9 @@ class Retargeter:
         return out
 
     def _sphere_centres(self, poses: dict[str, F64]) -> F64:
-        return np.array([(poses[link] @ np.append(offset, 1.0))[:3] for link, offset, _r, _m in self._spheres])
+        return np.array([
+            (poses[link] @ h)[:3] for (link, _offset, _r, _m), h in zip(self._spheres, self._sphere_h, strict=True)
+        ])
 
     def _intrusions(self, poses: dict[str, F64], centres: F64 | None = None) -> list[tuple[int, F64, float]]:
         """Each arm sphere within ``CLEARANCE_M`` of the body: (sphere, outward normal, how far inside it)."""
@@ -887,10 +938,10 @@ class Retargeter:
             normal = pose[:3, 2]
             tilt = float(np.arccos(np.clip(normal[2], -1.0, 1.0)))
             if tilt > np.radians(FOOT_TILT_PUSH_DEG):
-                axis = _unit(np.cross(normal, up))
+                axis = _unit(_cross(normal, up))
                 out.append((side, axis, FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_PUSH_DEG)),
                             FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_MAX_DEG))))
-            corners = np.array([(pose @ np.append(c, 1.0))[:3] for c in SOLE_CORNERS])
+            corners = np.array([(pose @ c)[:3] for c in _SOLE_CORNERS_H])
             lowest[side] = corners[int(np.argmin(corners[:, 2]))]
         rise = float(lowest["left"][2] - lowest["right"][2])
         if abs(rise) > FOOT_LIFT_PUSH_M:
@@ -924,21 +975,20 @@ class Retargeter:
         residuals = np.zeros(len(rows))
         past = np.zeros(len(rows))
         need = np.zeros(len(rows))
+        # Each row's joints at once (``_cross``, ``_dot_rows``), with the same
+        # arithmetic per joint as one at a time.
         r = 0
         for k, normal, depth in body:
-            link, offset, _radius, movers = self._spheres[k]
-            p = centres[k]
-            for j in movers:
-                rows[r, j] = normal @ np.cross(axes[j], p - origins[j])
+            movers = self._sphere_at[k]
+            rows[r, movers] = _dot_rows(_cross(axes[movers], centres[k] - origins[movers]), normal)
             residuals[r] = depth
             past[r] = depth - CLEARANCE_M
             need[r] = past[r] + SETTLE_BUFFER_M
             r += 1
         for a, b, normal, depth in arms:
             for k, sign in ((a, 1.0), (b, -1.0)):
-                p = centres[k]
-                for j in self._arm_movers[self._sphere_side[k]]:
-                    rows[r, j] += sign * (normal @ np.cross(axes[j], p - origins[j]))
+                movers = self._arm_at[self._sphere_side[k]]
+                rows[r, movers] += sign * _dot_rows(_cross(axes[movers], centres[k] - origins[movers]), normal)
             residuals[r] = depth
             past[r] = depth - CLEARANCE_M
             need[r] = past[r] + SETTLE_BUFFER_M
@@ -947,13 +997,13 @@ class Retargeter:
             if side == "lift":
                 high_point, low_point = direction[:3], direction[3:6]
                 high, low = ("left", "right") if direction[6] > 0.5 else ("right", "left")
-                for j in self._leg_movers[high]:
-                    rows[r, j] -= np.cross(axes[j], high_point - origins[j])[2]
-                for j in self._leg_movers[low]:
-                    rows[r, j] += np.cross(axes[j], low_point - origins[j])[2]
+                movers = self._leg_at[high]
+                rows[r, movers] -= _cross(axes[movers], high_point - origins[movers])[:, 2]
+                movers = self._leg_at[low]
+                rows[r, movers] += _cross(axes[movers], low_point - origins[movers])[:, 2]
             else:
-                for j in self._leg_movers[side] if whole_leg else self._ankle_movers[side]:
-                    rows[r, j] = FOOT_LEVER_M * float(direction @ axes[j])
+                movers = self._leg_at[side] if whole_leg else self._ankle_at[side]
+                rows[r, movers] = FOOT_LEVER_M * _dot_rows(axes[movers], direction)
             residuals[r] = push
             past[r] = beyond
             # Settled a little inside the limit, so that the straight line
@@ -1003,7 +1053,7 @@ class Retargeter:
         for link in self._sole.values():
             pose = poses[link]
             tilts.append(float(np.degrees(np.arccos(np.clip(pose[2, 2], -1.0, 1.0)))))
-            lowest.append(min(float((pose @ np.append(c, 1.0))[2]) for c in SOLE_CORNERS))
+            lowest.append(min(float((pose @ c)[2]) for c in _SOLE_CORNERS_H))
         return tilts[0], tilts[1], abs(lowest[0] - lowest[1])
 
     def settle_path(self, frames: F64, end: F64 | None = None, rate: float = DENSE_STEP_RAD) -> F64:
@@ -1117,10 +1167,32 @@ class Retargeter:
         poses = self.robot.forward(q)
         lowest = np.inf
         for link in _SOLE_LINKS:
-            for corner in SOLE_CORNERS:
-                p = rotation @ (poses[link] @ np.append(corner, 1.0))[:3]
+            for corner in _SOLE_CORNERS_H:
+                p = rotation @ (poses[link] @ corner)[:3]
                 lowest = min(lowest, float(p[2]))
         return -lowest
+
+    def sole_heights(self, q: F64, rotations: F64) -> F64:
+        """``sole_height`` of every frame at once: ``q`` ``(T, J)``, ``rotations`` ``(T, 3, 3)`` or one ``(3, 3)``.
+
+        Bit-for-bit the per-frame answer (stacked ``matmul`` throughout, see
+        ``Robot.forward_batch``), for a fraction of the per-frame calls' cost.
+        """
+        q = np.asarray(q, dtype=np.float64)
+        if len(q) == 0:
+            return np.zeros(0)
+        rotations = np.asarray(rotations, dtype=np.float64)
+        if rotations.ndim == 2:
+            rotations = np.tile(rotations, (len(q), 1, 1))
+        poses = self.robot.forward_batch(q)[0]
+        heights = []
+        for link in _SOLE_LINKS:
+            for corner in _SOLE_CORNERS_H:
+                p = rotations @ (poses[link] @ corner)[:, :3, None]
+                heights.append(p[:, 2, 0])
+        z = np.stack(heights, axis=1)
+        # As ``min`` over the corners in turn: a NaN corner is passed over.
+        return np.asarray(-np.where(np.isnan(z), np.inf, z).min(axis=1))
 
     def retarget(
         self,
@@ -1145,7 +1217,6 @@ class Retargeter:
         count, joints = len(frames), len(self.robot.actuated)
         q_all = np.zeros((count, joints))
         rotations = np.tile(np.eye(3), (count, 1, 1))
-        heights = np.zeros(count)
         valid = np.zeros(count, dtype=bool)
         errors = np.full(count, np.nan)
         aimed = np.full((count, len(TARGET_NAMES), 3), np.nan)
@@ -1192,9 +1263,9 @@ class Retargeter:
                 first = False
             q_all[t] = q
             rotations[t] = rotation
-            heights[t] = self.sole_height(q, rotation)
             if on_progress is not None:
                 on_progress(t + 1, count)
+        heights = self.sole_heights(q_all, rotations)
         q_all = limit_speed(q_all, valid, times, self._arm_speed, self._arm)
         motion = RobotMotion(
             joint_names=self.robot.joint_names,
@@ -1217,9 +1288,7 @@ class Retargeter:
         # for a sole's tilt.
         for t in map(int, np.flatnonzero(motion.valid)):
             motion.q[t] = self.settle(motion.q[t])
-        motion.root_height = np.array(
-            [self.sole_height(q_t, r_t) for q_t, r_t in zip(motion.q, motion.root_rotation, strict=True)]
-        )
+        motion.root_height = self.sole_heights(motion.q, motion.root_rotation)
         return motion
 
 

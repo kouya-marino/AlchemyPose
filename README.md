@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.4.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v4.4.1-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.4.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **4.4.1 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.4.0`, and the subcommands further down do the same
+`alchemypose --version` prints `4.4.1`, and the subcommands further down do the same
 work with no window at all.
 
 From source instead, if you have access to the repository:
@@ -462,6 +462,26 @@ would be silently wrong. And it is still a kinematic reference — balance, self
 and the root estimate are what they are above, and it is never for playing straight onto
 a robot.
 
+**Many clips at once.** `retarget-batch` writes what `retarget --npz` writes, one
+`<video name>.g1.npz` per clip, for every video given or found in the folders given:
+
+```console
+$ alchemypose retarget-batch clips/ --out g1/ --jobs 4
+```
+
+The clips are analysed one after another, so only one model is ever on the GPU, and
+each is retargeted in its own process as soon as its analysis is done, `--jobs` at a
+time (default: half the CPU cores). A clip that fails is reported and the rest carry
+on; the exit code says whether any failed. It takes the same options as `retarget`.
+
+**How long it takes.** On an RTX 4070 laptop, the `3d` analysis runs at about 24 ms a
+frame (the person detector for the next frame runs while the pose model reads this
+one), once per clip; after that it is cached. The retarget, which runs every time,
+takes about 31 ms a clip frame on one CPU core: 9 s for the 10-second reference clip.
+`--det-interval 2` runs the detector on every other frame and crops the rest from the
+frame before, about 13% faster again; it is off by default because it changes the
+analysis.
+
 **The root is the estimate.** One camera gives joint angles well and the body's place
 in the world badly. The pelvis height puts the lowest sole corner on the floor; its
 orientation is its heading only (a monocular pelvis has no trustworthy pitch or roll).
@@ -757,14 +777,14 @@ pytest tests/integration -m models    # skipped unless weights are cached
 ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs Isaac's output
 ```
 
-At the time of writing that is 777 tests. On a machine with the weights cached they
+At the time of writing that is 789 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-775 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` set. Two are marked `golden`:
+787 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files) the same Linux run reports 760 passed and 17
+weights (and without the golden files) the same Linux run reports 772 passed and 17
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

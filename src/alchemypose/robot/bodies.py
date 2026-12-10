@@ -306,22 +306,23 @@ def body_states(
     w_root = angular_rates(root_rot, dt)
 
     bodies = len(ISAAC_BODY_NAMES)
-    pos = np.zeros((count, bodies, 3))
-    rot = np.zeros((count, bodies, 3, 3))
     lin = np.zeros((count, bodies, 3))
     ang = np.zeros((count, bodies, 3))
     paths = [np.array(robot.ancestors[b], dtype=np.int64) for b in ISAAC_BODY_NAMES]
     com = np.array([asset.com[b] for b in ISAAC_BODY_NAMES])
-    for t in range(count):
-        poses, axes, origins = robot.forward_with_axes(q[t], transform(root_rot[t], root_pos[t]))
-        frames = np.array([poses[b] for b in ISAAC_BODY_NAMES])
-        pos[t], rot[t] = frames[:, :3, 3], frames[:, :3, :3]
-        centres = np.einsum("bij,bj->bi", rot[t], com) + pos[t]
-        spin = axes * qdot[t, :, None]                          # each joint's contribution to angular velocity
-        for b, path in enumerate(paths):
-            ang[t, b] = w_root[t] + spin[path].sum(axis=0)
-            lin[t, b] = (v_root[t] + np.cross(w_root[t], centres[b] - centres[0])
-                         + np.cross(spin[path], centres[b] - origins[path]).sum(axis=0))
+    # Every frame at once (``Robot.forward_batch``): one frame at a time took
+    # 2.5 s for the 1529-frame golden clip.
+    base = np.tile(np.eye(4), (count, 1, 1))
+    base[:, :3, :3], base[:, :3, 3] = root_rot, root_pos
+    poses, axes, origins = robot.forward_batch(q, base)
+    frames = np.stack([poses[b] for b in ISAAC_BODY_NAMES], axis=1)            # (T, bodies, 4, 4)
+    pos, rot = frames[:, :, :3, 3], frames[:, :, :3, :3]
+    centres = np.einsum("tbij,bj->tbi", rot, com) + pos
+    spin = axes * qdot[:, :, None]                              # each joint's contribution to angular velocity
+    for b, path in enumerate(paths):
+        ang[:, b] = w_root + spin[:, path].sum(axis=1)
+        lin[:, b] = (v_root + np.cross(w_root, centres[:, b] - centres[:, 0])
+                     + np.cross(spin[:, path], centres[:, b, None] - origins[:, path]).sum(axis=1))
     return {
         "joint_pos": isaac,
         "joint_vel": np.asarray(np.gradient(isaac, dt, axis=0)) if count > 1 else np.zeros_like(isaac),

@@ -446,6 +446,11 @@ def retarget(
         False, "--check", help="Play the result through Unitree's MuJoCo model (sim extra)."
     ),
     use_cache: bool = typer.Option(True, "--cache/--no-cache", help="Reuse an earlier 3D analysis of the same file."),
+    det_interval: int = typer.Option(
+        1, "--det-interval", min=1,
+        help="Run the person detector every N frames; crop the rest from the last pose. "
+        "Faster analysis; 1 (every frame) is what the defaults were measured with.",
+    ),
 ) -> None:
     """Retarget a video onto the Unitree G1 and write reference motion to train a policy from.
 
@@ -498,7 +503,8 @@ def retarget(
         try:
             _fetch_weights("3d")
             result, _cached = cached_analysis(
-                path, lambda: RTMWEngine(preset="3d"), reader, preset="3d", use_cache=use_cache
+                path, lambda: RTMWEngine(preset="3d"), reader, preset="3d", det_interval=det_interval,
+                use_cache=use_cache,
             )
             fps = reader.info.fps
         finally:
@@ -546,6 +552,110 @@ def retarget(
         except ImportError:
             raise _fail('--check needs MuJoCo: pip install "alchemypose[sim]"') from None
         typer.echo(check(reference, robot_dir / assets.MJCF, robot).summary(), err=True)
+
+
+@app.command("retarget-batch")
+def retarget_batch(
+    paths: list[Path] = typer.Argument(..., help="Videos, or folders of them."),
+    out_dir: Path = typer.Option(..., "--out", help="Folder for the results: <video name>.g1.npz each."),
+    jobs: int = typer.Option(
+        0, "--jobs", min=0, help="Clips retargeted at once, each in its own process. 0: half the CPU cores."
+    ),
+    track: int = typer.Option(0, help="Which tracked person in every clip: 0 is whoever is on screen longest."),
+    root: str = typer.Option("fixed", help="Root travel: fixed (none) or planted (estimated from the stance foot)."),
+    max_speed: float = typer.Option(
+        3.0, "--max-speed", min=0.0,
+        help="Speed limit for every joint, rad/s; where the dancer is faster the clip is slowed. 0: motors only.",
+    ),
+    stretch: str = typer.Option(
+        "local", help="Slow only the moments too fast for the limit (local) or the whole clip evenly (even)."
+    ),
+    hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
+    budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
+    stand: bool = typer.Option(
+        True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
+    ),
+    det_interval: int = typer.Option(
+        1, "--det-interval", min=1, help="Run the person detector every N frames; crop the rest from the last pose."
+    ),
+    use_cache: bool = typer.Option(True, "--cache/--no-cache", help="Reuse earlier 3D analyses of the same files."),
+) -> None:
+    """Retarget many videos onto the G1: analysed in turn on the GPU, retargeted side by side.
+
+    Writes what ``retarget --npz`` writes, one file per video, with the
+    automatic slow-down; a clip that fails is reported and the rest go on.
+    """
+    if root not in ("fixed", "planted"):
+        raise _fail("--root must be fixed or planted.")
+    if stretch not in ("local", "even"):
+        raise _fail("--stretch must be local or even.")
+    if hands not in ("inspire", "rubber"):
+        raise _fail("--hands must be inspire or rubber.")
+
+    import os
+
+    from alchemypose.media.video import is_video_path
+
+    clips: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            clips.extend(sorted(p for p in path.iterdir() if p.is_file() and is_video_path(p)))
+        elif path.exists():
+            clips.append(path)
+        else:
+            raise _fail(f"{path} not found.")
+    if not clips:
+        raise _fail("no videos to retarget.")
+    stems = [clip.stem for clip in clips]
+    clashes = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if clashes:
+        raise _fail(f"two videos would write the same result: {', '.join(clashes)}. Rename one or run them apart.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    from alchemypose.core.schema import PoseResult
+    from alchemypose.inference.rtmw import RTMWEngine
+    from alchemypose.inference.video import FrameEngine, cached_analysis
+    from alchemypose.media.video import open_video
+    from alchemypose.robot import assets, batch
+
+    engines: list[FrameEngine] = []
+
+    def engine() -> FrameEngine:
+        if not engines:                     # loaded once, on the first clip not already analysed
+            engines.append(RTMWEngine(preset="3d"))
+        return engines[0]
+
+    def analyse(clip: Path) -> tuple[PoseResult, float]:
+        reader = open_video(clip)
+        try:
+            result, _cached = cached_analysis(
+                clip, engine, reader, preset="3d", det_interval=det_interval, use_cache=use_cache
+            )
+            return result, reader.info.fps
+        finally:
+            reader.close()
+
+    def done(clip: Path, summary: str | None, error: str | None) -> None:
+        if error is None:
+            typer.echo(f"{clip.name} -> {out_dir / (clip.stem + '.g1.npz')} · {summary}")
+        else:
+            typer.echo(f"{clip.name}: failed: {error}", err=True)
+
+    try:
+        _fetch_weights("3d")
+        urdf = assets.ensure_g1() / assets.URDF
+    except AlchemyPoseError as exc:
+        raise _fail(str(exc)) from exc
+    options = batch.Options(
+        track=track, root=root, hands=hands, max_speed=max_speed, stretch=stretch,  # type: ignore[arg-type]
+        budget=budget, stand=stand,
+    )
+    workers = jobs or batch.default_jobs(len(clips), os.cpu_count())
+    pairs = [(clip, out_dir / f"{clip.stem}.g1.npz") for clip in clips]
+    failures = batch.run(pairs, analyse, urdf, options, workers, done)
+    typer.echo(f"{len(clips) - failures} of {len(clips)} clips retargeted ({workers} at a time)", err=True)
+    if failures:
+        raise typer.Exit(code=1)
 
 
 def _checked_gltf_preset(gltf_out: Path | None, preset: str) -> None:

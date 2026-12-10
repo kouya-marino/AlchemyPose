@@ -1,5 +1,6 @@
 """The offline pass: every frame, in order, tracked, and cached."""
 
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +60,57 @@ def test_det_interval_one_runs_the_detector_on_every_frame() -> None:
     engine = FakeFrameEngine()
     analyse_video(engine, FakeReader(frames=4), det_interval=1)
     assert all(boxes is None for _index, boxes in engine.calls)
+
+
+class _DetectingEngine(FakeFrameEngine):
+    """A fake with its own ``detect``, which records the frame and thread each detection ran on."""
+
+    def __init__(self, watch: bool = False) -> None:
+        super().__init__()
+        self.detections: list[tuple[int, str]] = []
+        self.next_detected = threading.Event()
+        self.watch = watch
+        self.overlapped: list[bool] = []
+
+    def detect(self, image: np.ndarray) -> list:  # type: ignore[type-arg]
+        index = int(image[0, 0, 0])                              # FakeReader paints frame i with i
+        self.detections.append((index, threading.current_thread().name))
+        if index == 1:
+            self.next_detected.set()
+        return [((float(index), 0.0, 50.0, 80.0), 0.9)]
+
+    def infer_frame(self, image, frame_index=0, timestamp_s=None, boxes=None):  # type: ignore[no-untyped-def]
+        if self.watch and frame_index == 0:
+            # Frame 1's detector should already be under way while frame 0 is posed.
+            self.overlapped.append(self.next_detected.wait(timeout=2.0))
+        return super().infer_frame(image, frame_index, timestamp_s, boxes)
+
+
+def test_the_next_frames_detector_runs_on_a_worker_while_this_frame_is_posed() -> None:
+    engine = _DetectingEngine(watch=True)
+    analyse_video(engine, FakeReader(frames=4), det_interval=1)
+    assert engine.overlapped == [True]
+    assert [index for index, _thread in engine.detections] == [0, 1, 2, 3]
+    assert [boxes for _index, boxes in engine.calls] == [[((float(i), 0.0, 50.0, 80.0), 0.9)] for i in range(4)]
+
+
+def test_only_detector_frames_are_detected_ahead() -> None:
+    engine = _DetectingEngine()
+    result = analyse_video(engine, FakeReader(frames=7), det_interval=3)
+    assert [index for index, _thread in engine.detections] == [0, 3, 6], "only the detector's own frames"
+    assert all(thread.startswith("alchemypose-detect") for _index, thread in engine.detections)
+    given = dict(engine.calls)
+    assert given[3] == [((3.0, 0.0, 50.0, 80.0), 0.9)], "a detector frame is posed on its own detections"
+    assert given[4] is not None and given[4] != given[3], "the frames between are cropped from the last pose"
+    assert len(result.frames) == 7
+
+
+def test_cancelling_leaves_no_detector_thread_behind() -> None:
+    engine = _DetectingEngine()
+    calls = iter([False, False, True])
+    with pytest.raises(AnalysisCancelled):
+        analyse_video(engine, FakeReader(frames=10), should_stop=lambda: next(calls))
+    assert not [t for t in threading.enumerate() if t.name.startswith("alchemypose-detect")]
 
 
 def test_a_derived_crop_contains_the_keypoints_with_margin() -> None:

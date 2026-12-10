@@ -85,6 +85,9 @@ class Robot:
     _children: dict[str, list[Joint]] = field(default_factory=dict)
     #: For each link, the actuated-joint indices on its path from the root.
     ancestors: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    #: The joints in the order forward kinematics visits them, each with what
+    #: does not depend on ``q`` worked out once: see ``_Step``.
+    _steps: list[_Step] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.actuated = [j for j in self.joints if j.actuated]
@@ -93,12 +96,14 @@ class Robot:
             self._children.setdefault(joint.parent, []).append(joint)
         index = {j.name: i for i, j in enumerate(self.actuated)}
         self.ancestors = {self.root: ()}
+        self._steps = []
         stack = [self.root]
         while stack:
             parent = stack.pop()
             for joint in self._children.get(parent, ()):
                 own = (index[joint.name],) if joint.name in index else ()
                 self.ancestors[joint.child] = self.ancestors[parent] + own
+                self._steps.append(_Step.of(joint, index.get(joint.name, -1)))
                 stack.append(joint.child)
 
     @property
@@ -131,27 +136,101 @@ class Robot:
         The axes and positions are what an exact Jacobian needs: a point ``p``
         moved by revolute joint ``j`` moves at ``axis_j x (p - position_j)``.
         """
-        values = {j.name: float(v) for j, v in zip(self.actuated, q, strict=True)}
-        index = {j.name: i for i, j in enumerate(self.actuated)}
+        # The same arithmetic as building each joint's rotation with
+        # ``axis_angle`` and ``transform``, in the same order — so the same
+        # bits — with what does not depend on ``q`` precomputed (``_Step``).
+        # The retargeter calls this ~10,000 times per 300-frame clip; the
+        # per-call allocations were 8 of its 43 profiled seconds.
+        if len(q) != len(self.actuated):
+            raise ValueError(f"expected {len(self.actuated)} joint values, got {len(q)}")
         axes = np.zeros((len(self.actuated), 3))
         origins = np.zeros((len(self.actuated), 3))
         poses = {self.root: np.eye(4) if base is None else np.asarray(base, dtype=np.float64)}
-        stack = [self.root]
-        while stack:
-            parent = stack.pop()
-            for joint in self._children.get(parent, ()):
-                frame = poses[parent] @ joint.origin
-                if joint.name in index:
-                    axes[index[joint.name]] = frame[:3, :3] @ (joint.axis / np.linalg.norm(joint.axis))
-                    origins[index[joint.name]] = frame[:3, 3]
-                local = joint.origin
-                if joint.kind in ("revolute", "continuous"):
-                    local = local @ transform(axis_angle(joint.axis, values[joint.name]), np.zeros(3))
-                elif joint.kind == "prismatic":
-                    local = local @ transform(np.eye(3), joint.axis * values[joint.name])
-                poses[joint.child] = poses[parent] @ local
-                stack.append(joint.child)
+        for step in self._steps:
+            parent = poses[step.parent]
+            frame = parent @ step.origin
+            if step.index >= 0:
+                axes[step.index] = frame[:3, :3] @ step.unit
+                origins[step.index] = frame[:3, 3]
+            local = step.origin
+            if step.kind in ("revolute", "continuous"):
+                angle = float(q[step.index])
+                c, s = np.cos(angle), np.sin(angle)
+                motion = _EYE4.copy()
+                motion[:3, :3] = _EYE3 + s * step.k + (1 - c) * step.kk
+                local = local @ motion
+            elif step.kind == "prismatic":
+                motion = _EYE4.copy()
+                motion[:3, 3] = step.axis * float(q[step.index])
+                local = local @ motion
+            poses[step.child] = parent @ local
         return poses, axes, origins
+
+    def forward_batch(self, q: F64, base: F64 | None = None) -> tuple[dict[str, F64], F64, F64]:
+        """``forward_with_axes`` for many configurations at once: ``q`` is ``(T, J)``, ``base`` ``(T, 4, 4)``.
+
+        Returns poses ``(T, 4, 4)`` per link and axes and positions ``(T, J, 3)``.
+        Every product is a stacked ``matmul``, which numpy computes slice by
+        slice exactly as the 2-D one, so frame ``t`` here is bit-for-bit
+        ``forward_with_axes(q[t], base[t])`` (see the tests); ``einsum`` would
+        not be. On the 1529-frame BeyondMimic export, one call replaced 1.5 s
+        of per-frame calls.
+        """
+        q = np.asarray(q, dtype=np.float64)
+        if q.ndim != 2 or q.shape[1] != len(self.actuated):
+            raise ValueError(f"expected (frames, {len(self.actuated)}) joint values, got {q.shape}")
+        count = len(q)
+        axes = np.zeros((count, len(self.actuated), 3))
+        origins = np.zeros((count, len(self.actuated), 3))
+        root = np.broadcast_to(_EYE4, (count, 4, 4)) if base is None else np.asarray(base, dtype=np.float64)
+        poses = {self.root: np.ascontiguousarray(root)}
+        for step in self._steps:
+            parent = poses[step.parent]
+            frame = parent @ step.origin
+            if step.index >= 0:
+                axes[:, step.index] = frame[:, :3, :3] @ step.unit
+                origins[:, step.index] = frame[:, :3, 3]
+            local = step.origin
+            if step.kind in ("revolute", "continuous"):
+                angle = q[:, step.index]
+                c, s = np.cos(angle)[:, None, None], np.sin(angle)[:, None, None]
+                motion = np.tile(_EYE4, (count, 1, 1))
+                motion[:, :3, :3] = _EYE3 + s * step.k + (1 - c) * step.kk
+                local = step.origin @ motion
+            elif step.kind == "prismatic":
+                motion = np.tile(_EYE4, (count, 1, 1))
+                motion[:, :3, 3] = step.axis * q[:, step.index, None]
+                local = step.origin @ motion
+            poses[step.child] = parent @ local
+        return poses, axes, origins
+
+
+_EYE3 = np.eye(3)
+_EYE4 = np.eye(4)
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One joint as forward kinematics needs it: what ``axis_angle`` derives from the axis, once."""
+
+    parent: str
+    child: str
+    kind: str
+    index: int                # actuated index, -1 for a fixed joint
+    origin: F64
+    axis: F64
+    unit: F64                 # the axis normalised
+    k: F64                    # its cross-product matrix
+    kk: F64                   # k @ k
+
+    @classmethod
+    def of(cls, joint: Joint, index: int) -> _Step:
+        norm = np.linalg.norm(joint.axis)
+        # A fixed joint's axis is never used, and may be all zeros.
+        unit = joint.axis / norm if norm > 0.0 else np.zeros(3)
+        x, y, z = unit
+        k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+        return cls(joint.parent, joint.child, joint.kind, index, joint.origin, joint.axis, unit, k, k @ k)
 
 
 def _origin(element: ET.Element | None) -> F64:
