@@ -26,6 +26,15 @@ The fitted body in the window, and a G1 that faces forward from it.
   when a file is opened or the webcam starts. Following it retargets the G1 from the body
   (track 0, its own world), and the window's G1 exports then give the body's file as
   their `source`.
+- **A progress bar for long jobs** (`gui.progress.JobProgress`): the clip's analysis, the
+  G1's retarget, loading the G1 or a body, at the right of the status bar, with frames
+  done, percent and time left; until now the analysis showed only a small
+  "analysing n/N" beside the transport.
+- **`alchemypose --verbose` / `-v`**: each of those steps logged to the terminal at each
+  tenth and at the end, with its time.
+- **The SMPL-X model is found by itself** (`core.body_model.find_model`): the file or
+  folder named by `ALCHEMYPOSE_SMPLX_MODEL`, or `~/body_models/smplx/SMPLX_NEUTRAL.npz`.
+  `retarget --body-model` is then optional, and the window asks only if it is in neither.
 - `core.body_model.skin_frame`: one frame's mesh by blended joint matrices, 0.6 ms for
   SMPL-X's 10,475 vertices, the same as `skin`.
 - `gui.view3d.geometry.hips_at`, `Skeleton3DView.set_body` / `last_body`,
