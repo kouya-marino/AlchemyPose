@@ -114,6 +114,7 @@ addopts = "-v --tb=short"
 markers = [
     "models: requires cached ONNX weights (skipped when absent)",
     "gui: needs a display; run with QT_QPA_PLATFORM=offscreen",
+    "golden: compares with BeyondMimic's own output; needs ALCHEMYPOSE_BM_GOLDEN (skipped when unset)",
 ]
 
 [tool.ruff]

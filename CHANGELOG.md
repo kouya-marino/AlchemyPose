@@ -9,6 +9,45 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.4.0] — 2026-12-08
+
+The G1 reference can be written as BeyondMimic's training file directly, with no
+Isaac Sim step.
+
+### Added
+
+- **BeyondMimic's training `.npz`, with numpy.** `export.beyondmimic_arrays(reference,
+  training_urdf)` and `export.save_beyondmimic_npz(...)` write what BeyondMimic's
+  `train.py --motion_file` reads: `fps` (int64 `[50]`), `joint_pos` / `joint_vel` in
+  Isaac Lab's joint order, and for its 30 bodies `body_pos_w` (link frames),
+  `body_quat_w` (w x y z), `body_lin_vel_w` (centres of mass) and `body_ang_vel_w`,
+  float32 — plus `joint_names`, `body_names` and a JSON `metadata` (source, input fps,
+  slow-down, root mode, the training URDF's name and SHA-256, the resampled `standing`
+  mask). Resampled to 50 Hz by `csv_to_npz.py`'s rule in float64 with a true slerp;
+  body velocities as PhysX propagates them, the root's linear velocity applied at the
+  pelvis's centre of mass. New module `robot.bodies` (Isaac orders, merged centres of
+  mass, Shepperd's quaternion, SO(3) rates, body states).
+- **CLI:** `alchemypose retarget --beyondmimic PATH --training-urdf PATH`.
+  `--beyondmimic` needs `--training-urdf`; there is no fallback to the pinned model,
+  which has no Inspire hands. A URDF missing any Isaac joint or body is refused before
+  the analysis runs (`TrainingAssetError`).
+- **Window:** *Export → G1 motion for BeyondMimic (.npz)…* asks for the training URDF
+  each time (the app has no settings store), then where to save.
+- **Tests** against BeyondMimic's own output (marker `golden`, files from
+  `ALCHEMYPOSE_BM_GOLDEN`, skipped without it; the files are not in this repository),
+  and fixture-free ones: the joint permutation, the frame count, a still pose, a root
+  spinning about z, a root travelling and turning about all three axes, a refused URDF.
+
+### Measured
+
+Against BeyondMimic's converter in Isaac Lab 2.3.2 / Isaac Sim 5.1, on a 918-frame
+clip (1529 frames at 50 Hz). On its own 50 Hz inputs, max error: joint_vel 1.7e-7 rad/s,
+body_pos_w 7.9e-7 m, body_quat_w 2.5e-6, body_lin_vel_w 4.7e-6 m/s, body_ang_vel_w
+7.0e-6 rad/s. End to end from the CSV, max / median: joint_pos 6.2e-6 / 4.5e-8 rad,
+joint_vel 2.2e-4 / 1.9e-6 rad/s, body_pos_w 8.6e-4 / 8.2e-8 m, body_quat_w 3.2e-3 /
+8.9e-7, body_lin_vel_w 2.2e-2 / 1.3e-6 m/s, body_ang_vel_w 8.0e-2 / 5.1e-6 rad/s — the
+maxima are BeyondMimic's float32 resampling, which this does not copy.
+
 ## [4.3.1] — 2026-12-08
 
 ### Fixed
@@ -903,7 +942,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...HEAD
+[4.4.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.1.2...v4.2.0
