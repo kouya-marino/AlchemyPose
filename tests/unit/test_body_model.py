@@ -202,7 +202,14 @@ def test_a_t_pose_puts_the_robots_arms_out_to_the_sides_mirrored(model: bm.BodyM
     assert abs(q[robot.index("left_knee_joint")]) < 0.2, "standing straight"
 
 
-def test_the_cli_retargets_an_smplx_motion_with_the_users_model(model: bm.BodyModel, tmp_path: Path) -> None:
+def test_the_cli_retargets_an_smplx_motion_with_the_users_model(
+    model: bm.BodyModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alchemypose.robot import assets
+
+    # The G1 from the test fixtures: no network, and no model cached for later tests to find.
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1"
+    monkeypatch.setattr(assets, "ensure_g1", lambda progress=None: fixtures)
     motion = _write_motion(tmp_path / "dance.npz", frames=40)
     out = tmp_path / "dance_g1.npz"
     runner = CliRunner()
