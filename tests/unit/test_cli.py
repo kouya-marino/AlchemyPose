@@ -727,6 +727,15 @@ def test_retarget_uses_the_training_urdf_the_window_remembers(_retarget_stubs, t
     assert out.exists()
 
 
+def test_retarget_takes_the_foot_lift_limit(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.robot import export
+
+    out = tmp_path / "dance.npz"
+    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--max-lift", "25"])
+    assert result.exit_code == 0, result.output
+    assert export.load_npz(out).metadata["foot_lift_max_m"] == pytest.approx(0.25)
+
+
 def test_retarget_analyses_with_the_detector_interval_asked_for(  # type: ignore[no-untyped-def]
     _retarget_stubs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

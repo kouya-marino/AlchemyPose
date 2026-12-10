@@ -190,6 +190,7 @@ def test_a_body_saved_beside_the_clip_is_loaded_with_it(  # type: ignore[no-unty
     qtbot.waitUntil(lambda: window.body.source is not None, timeout=5000)
     assert not asked and "found beside the clip" in window.status
     assert window.view3d.last_body is not None
+    assert window.body_follow_action.isChecked() and "G1 follows it" in window.status, "followed by default"
 
 
 def test_a_body_beside_the_clip_without_the_model_says_so(qtbot, window, clip_file) -> None:  # type: ignore[no-untyped-def]

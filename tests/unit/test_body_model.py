@@ -222,3 +222,16 @@ def test_the_cli_finds_the_model_by_itself(
     result = CliRunner().invoke(app, ["retarget", str(write_motion(tmp_path / "d.npz", frames=20)), "--npz", str(out)])
     assert result.exit_code == 0, result.output
     assert out.exists()
+
+
+def test_a_still_foot_held_up_is_not_planted() -> None:
+    """At the top of a kick a foot is still, but held up: planted, it would be levelled as if it stood."""
+    times = np.arange(20) / 20.0
+    people = []
+    for _ in times:
+        person = _world_person(0.0)
+        assert person.keypoints_3d is not None
+        person.keypoints_3d[[rt.L_HEEL, rt.L_BIG_TOE, rt.L_SMALL_TOE], 2] = 0.20    # left foot 20 cm up, still
+        people.append(person)
+    plant = rt.foot_plant(people, times)
+    assert plant[:, 0] == pytest.approx(np.zeros(20)) and plant[:, 1] == pytest.approx(np.ones(20))

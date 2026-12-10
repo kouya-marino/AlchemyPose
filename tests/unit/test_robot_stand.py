@@ -58,8 +58,10 @@ def test_the_move_in_starts_still_and_lands_on_the_first_frame_within_the_speed_
     peak = np.abs(np.gradient(reference.joint_pos, 1.0 / reference.fps, axis=0))[standing].max(axis=0)
     allowed = np.minimum(0.5 * LIMITS, 3.0)
     assert np.all(peak <= allowed * 1.05), "the moves keep to the same speed limit as the dance"
-    tilts = [max(RETARGET.feet(x)[:2]) for x in reference.joint_pos[standing]]
-    assert max(tilts) <= 10.0 + 1e-6, "and keep the soles level on the way"
+    from tests.unit.test_robot_retarget import _floor_tilts
+
+    tilts = [_floor_tilts(x) for x in reference.joint_pos[standing]]
+    assert max(tilts) <= 5.0 + 1e-6, "and keep a sole on the floor level on the way"
 
 
 def test_a_pose_far_from_standing_takes_longer_than_one_close_to_it() -> None:

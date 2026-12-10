@@ -174,6 +174,9 @@ FOOT_PARTS = ("toe", "heel", "edge_left", "edge_right")
 #: On the reference clip, still feet move under 0.5 and stepping feet over 1.5.
 PLANT_STILL = 0.4
 PLANT_MOVING = 1.0
+#: A foot more than this above the other (metres, a fitted body's world only)
+#: is not planted however still it is: it is held up, not standing.
+PLANT_RAISED_M = 0.05
 #: How much more a fully planted foot's *level* counts than a moving foot's
 #: points. A flat planted sole and the human leg's angle cannot both be met
 #: when the stance is wider than the G1's ankle can roll; this settles it for
@@ -307,16 +310,24 @@ CLEARANCE_M = 0.015
 KEEP_OUT_WEIGHT = 50.0
 #: The most iterations a frame may take while an arm is still inside the body.
 KEEP_OUT_ITERATIONS = 40
-#: How far each sole may tilt from level, and how far one foot may lift
-#: above the other: a real G1 stands badly on a foot on its edge. A sole is
+#: How far a sole on the floor may tilt from level, and how far one foot may
+#: lift above the other: a real G1 stands badly on a foot on its edge. A sole is
 #: pushed back from ``FOOT_TILT_PUSH_DEG`` so that it stops before
-#: ``FOOT_TILT_MAX_DEG``; a foot from ``FOOT_LIFT_PUSH_M``. On three dance clips
-#: soles tilted up to 39, 27 and 85 degrees before this; feet lifted at most
-#: 10 cm.
-FOOT_TILT_MAX_DEG = 10.0
-FOOT_TILT_PUSH_DEG = 8.0
+#: ``FOOT_TILT_MAX_DEG``; a foot from ``max_lift`` less ``FOOT_LIFT_PUSH_GAP_M``.
+#: On three dance clips soles tilted up to 39, 27 and 85 degrees before 4.3.0
+#: limited them to 10; 4.8.0 holds a foot on the floor to 5.
+FOOT_TILT_MAX_DEG = 5.0
+FOOT_TILT_PUSH_DEG = 3.5
+#: A raised foot balances nothing, so its tilt is limited less the higher it
+#: is: as a foot on the floor up to ``FOOT_RAISED_FROM_M`` above the other,
+#: not at all from ``FOOT_RAISED_FREE_M``, eased in between. On an Awa Odori
+#: clip the 10-degree rule held the kicking foot at its limit in 58% of frames,
+#: and the foot on the floor never.
+FOOT_RAISED_FROM_M = 0.03
+FOOT_RAISED_FREE_M = 0.08
+#: The default for ``Retargeter.max_lift``, and how far below it the push starts.
 FOOT_LIFT_MAX_M = 0.15
-FOOT_LIFT_PUSH_M = 0.14
+FOOT_LIFT_PUSH_GAP_M = 0.01
 #: A sole's tilt counts in the solve as the movement of a point this far from
 #: the ankle, so that its weight compares with the arms' keep-out in metres.
 FOOT_LEVER_M = 0.1
@@ -349,6 +360,23 @@ ARM_SPEED_LIMIT = 0.5
 #: such as the reference clip's frames 174-177, where the tracked right elbow
 #: folded from 138 to 71 degrees and back to 130 in a tenth of a second.
 TRAJECTORY_SIGMA_FRAMES = 1.5
+
+
+def tilt_allowance(raised: float) -> float | None:
+    """How far a sole ``raised`` metres above the other foot's may tilt, radians (``None``: no limit).
+
+    ``FOOT_TILT_MAX_DEG`` on the floor (up to ``FOOT_RAISED_FROM_M`` above the
+    other), eased with a cosine to no limit at ``FOOT_RAISED_FREE_M``: a limit
+    that switched off as the foot left the floor would let its angle jump.
+    """
+    if raised >= FOOT_RAISED_FREE_M:
+        return None
+    floor = np.radians(FOOT_TILT_MAX_DEG)
+    if raised <= FOOT_RAISED_FROM_M:
+        return float(floor)
+    eased = (raised - FOOT_RAISED_FROM_M) / (FOOT_RAISED_FREE_M - FOOT_RAISED_FROM_M)
+    weight = 0.5 - 0.5 * np.cos(np.pi * eased)              # 0 at the floor, 1 where it is free
+    return float(floor + weight * (np.pi / 2 - floor))
 
 
 def _unit(v: F64) -> F64:
@@ -555,7 +583,12 @@ class Retargeter:
         smoothness: float = 0.002,
         trajectory_sigma: float = TRAJECTORY_SIGMA_FRAMES,
         hands: str = "inspire",
+        max_lift: float = FOOT_LIFT_MAX_M,
     ) -> None:
+        if not 0.02 < max_lift <= 1.0:
+            raise ValueError(f"max_lift must be between 0.02 and 1 m, not {max_lift}")
+        #: How far one foot may lift above the other, metres (``--max-lift``).
+        self.max_lift = max_lift
         self.robot = robot
         self.trajectory_sigma = trajectory_sigma
         self.iterations = iterations
@@ -1037,28 +1070,35 @@ class Retargeter:
         """What the soles are past: ``(side, direction, how far past the push line, how far past the limit)``.
 
         For a tilt, ``side`` is the foot and ``direction`` the axis to turn it
-        about to level it, both amounts in metres at ``FOOT_LEVER_M``. For a
-        lift, ``side`` is ``"lift"`` and ``direction`` holds the indices of the
-        higher and the lower foot and the lowest corner of each.
+        about to level it, both amounts in metres at ``FOOT_LEVER_M``; the
+        limit is ``FOOT_TILT_MAX_DEG`` for a foot on the floor, eased away for
+        a raised one (``tilt_allowance``). For a lift, ``side`` is ``"lift"``
+        and ``direction`` holds the indices of the higher and the lower foot
+        and the lowest corner of each.
         """
         out: list[tuple[str, F64, float, float]] = []
         up = np.array([0.0, 0.0, 1.0])
-        lowest = {}
+        lowest, normals = {}, {}
         for side, link in self._sole.items():
             pose = poses[link]
-            normal = pose[:3, 2]
-            tilt = float(np.arccos(np.clip(normal[2], -1.0, 1.0)))
-            if tilt > np.radians(FOOT_TILT_PUSH_DEG):
-                axis = _unit(_cross(normal, up))
-                out.append((side, axis, FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_PUSH_DEG)),
-                            FOOT_LEVER_M * (tilt - np.radians(FOOT_TILT_MAX_DEG))))
+            normals[side] = pose[:3, 2]
             corners = np.array([(pose @ c)[:3] for c in _SOLE_CORNERS_H])
             lowest[side] = corners[int(np.argmin(corners[:, 2]))]
+        for side, other in (("left", "right"), ("right", "left")):
+            allowance = tilt_allowance(float(lowest[side][2] - lowest[other][2]))
+            if allowance is None:
+                continue
+            normal = normals[side]
+            tilt = float(np.arccos(np.clip(normal[2], -1.0, 1.0)))
+            push = allowance - np.radians(FOOT_TILT_MAX_DEG - FOOT_TILT_PUSH_DEG)
+            if tilt > push:
+                axis = _unit(_cross(normal, up))
+                out.append((side, axis, FOOT_LEVER_M * (tilt - push), FOOT_LEVER_M * (tilt - allowance)))
         rise = float(lowest["left"][2] - lowest["right"][2])
-        if abs(rise) > FOOT_LIFT_PUSH_M:
+        if abs(rise) > self.max_lift - FOOT_LIFT_PUSH_GAP_M:
             high, low = ("left", "right") if rise > 0 else ("right", "left")
             out.append(("lift", np.concatenate([lowest[high], lowest[low], [float(high == "left")]]),
-                        abs(rise) - FOOT_LIFT_PUSH_M, abs(rise) - FOOT_LIFT_MAX_M))
+                        abs(rise) - (self.max_lift - FOOT_LIFT_PUSH_GAP_M), abs(rise) - self.max_lift))
         return out
 
     def _keep_out_rows(
@@ -1550,7 +1590,8 @@ def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
     scale = np.where(weight > 0, total / np.maximum(weight, 1e-9), np.median(torso[seen_torso]))
     scale = np.maximum(scale, floor)
     dims = next(item[0].shape[1] for item in points if item is not None)
-    for side, parts in enumerate(((L_HEEL, L_BIG_TOE, L_SMALL_TOE), (R_HEEL, R_BIG_TOE, R_SMALL_TOE))):
+    feet = ((L_HEEL, L_BIG_TOE, L_SMALL_TOE), (R_HEEL, R_BIG_TOE, R_SMALL_TOE))
+    for side, parts in enumerate(feet):
         index = list(parts)
         seen = np.array([p is not None and bool(np.all(p.scores[index] >= MIN_SCORE)) for p in people])
         where = np.array([
@@ -1559,6 +1600,17 @@ def foot_plant(people: list[PersonPose | None], times: F64) -> F64:
         speed = np.linalg.norm(np.gradient(where, times, axis=0), axis=1) / scale
         planted = np.clip((PLANT_MOVING - speed) / (PLANT_MOVING - PLANT_STILL), 0.0, 1.0)
         plant[:, side] = np.where(seen & np.isfinite(planted), planted, 0.0)
+    if dims == 3:
+        # In a world with z up, a still foot can be held up (at the top of a
+        # kick) rather than standing: only a foot near the other's height is
+        # planted. On an Awa Odori clip 7% of the frames with a foot raised
+        # over 10 cm had it planted, and so levelled as if it stood.
+        for side, (own, other) in enumerate(((feet[0], feet[1]), (feet[1], feet[0]))):
+            raised = np.array([
+                float(item[0][list(own), 2].min() - item[0][list(other), 2].min()) if item is not None else 0.0
+                for item in points
+            ])
+            plant[raised > PLANT_RAISED_M, side] = 0.0
     return plant
 
 

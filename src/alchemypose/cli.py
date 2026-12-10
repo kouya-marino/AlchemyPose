@@ -448,6 +448,10 @@ def retarget(
         "local", help="Slow only the moments too fast for the limit (local) or the whole clip evenly (even)."
     ),
     hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
+    max_lift: float = typer.Option(
+        15.0, "--max-lift", min=2.0, max=100.0,
+        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
+    ),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
     stand: bool = typer.Option(
         True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
@@ -558,7 +562,7 @@ def retarget(
             frames, to_world = smooth_frames(result.frames, fps), None
         robot_dir = assets.ensure_g1()
         robot = load_urdf(robot_dir / assets.URDF)
-        retargeter = Retargeter(robot, hands=hands)
+        retargeter = Retargeter(robot, hands=hands, max_lift=max_lift / 100.0)
         motion = retargeter.retarget(frames, track_id=0 if smplx_input else track, to_world=to_world)
         reference = export.build_reference(
             motion, retargeter, root=root, slowdown=slowdown, budget=budget,  # type: ignore[arg-type]
@@ -618,6 +622,10 @@ def retarget_batch(
         "local", help="Slow only the moments too fast for the limit (local) or the whole clip evenly (even)."
     ),
     hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
+    max_lift: float = typer.Option(
+        15.0, "--max-lift", min=2.0, max=100.0,
+        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
+    ),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
     stand: bool = typer.Option(
         True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
@@ -694,7 +702,7 @@ def retarget_batch(
     except AlchemyPoseError as exc:
         raise _fail(str(exc)) from exc
     options = batch.Options(
-        track=track, root=root, hands=hands, max_speed=max_speed, stretch=stretch,  # type: ignore[arg-type]
+        track=track, root=root, hands=hands, max_lift=max_lift / 100.0, max_speed=max_speed, stretch=stretch,  # type: ignore[arg-type]
         budget=budget, stand=stand,
     )
     workers = jobs or batch.default_jobs(len(clips), os.cpu_count())
