@@ -9,7 +9,41 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
-## [4.4.0] — 2026-12-08
+## [4.4.1] — 2026-12-10
+
+Faster, with the same output, and many clips at once.
+
+### Changed
+
+- **Retargeting is 3× faster, to the bit.** The solver called numpy's `cross` 720,000
+  times on the 300-frame reference clip, at ~18 µs of argument handling each: half its
+  time. Its 3-vector products, the Jacobian rows, the keep-out rows and forward
+  kinematics now do the same arithmetic in the same order in fewer, cheaper calls
+  (constants per joint precomputed; row sums in the order a 1-D dot sums them, since
+  BLAS rounds differently). Reference clip: 28.2 s → 9.2 s; a 1032-frame clip
+  151 s → 62 s. Every array of the `.npz`, the CSV and the BeyondMimic file is
+  identical to 4.4.0's.
+- **All frames at once** where frames are independent: `Robot.forward_batch`,
+  `Retargeter.sole_heights`, the export's soles, and `robot.bodies.body_states`
+  (3.0 s → 0.05 s for 1529 frames), bit-identical per frame.
+- **Analysis overlaps the detector with the pose model.** The next frame's people are
+  found on a worker thread while the pose model reads this frame (onnxruntime releases
+  the GIL): 28.0 → 23.5 ms a frame on an RTX 4070 laptop, every keypoint the same.
+
+### Added
+
+- **`alchemypose retarget-batch VIDEOS|FOLDERS --out DIR [--jobs N]`**: one
+  `<name>.g1.npz` per clip. Analysed one at a time on the GPU, retargeted in parallel
+  processes; a failing clip is reported and the rest go on (exit code 1 at the end).
+- **`--det-interval N`** on `retarget`: the detector every N frames, the others cropped
+  from the frame before (opt-in, since it changes the analysis; 2 is a further ~13%).
+
+### Fixed
+
+- The 4.4.0 entries here and in `versions.md` gave the release date as 2026-12-08; it
+  was released on 2026-12-10.
+
+## [4.4.0] — 2026-12-10
 
 The G1 reference can be written as BeyondMimic's training file directly, with no
 Isaac Sim step.
@@ -942,7 +976,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...HEAD
+[4.4.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...v4.4.1
 [4.4.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.2.0...v4.3.0

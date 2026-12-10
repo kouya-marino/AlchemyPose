@@ -19,7 +19,14 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
-### v4.4.0 — straight to BeyondMimic · 4.4.0 · 2026-12-08
+### v4.4.1 — three times faster, to the bit · 4.4.1 · 2026-12-10
+
+The same files, made faster: the retarget solver does its arithmetic in fewer and
+cheaper calls (3× on the reference clip, every output array identical), the analysis
+runs the next frame's detector alongside this frame's pose model, and
+`retarget-batch` retargets many clips in parallel processes.
+
+### v4.4.0 — straight to BeyondMimic · 4.4.0 · 2026-12-10
 
 The retargeted G1 motion can now be written as BeyondMimic's training file — every
 body's pose and velocity for the robot the policy is trained on — with numpy, instead
