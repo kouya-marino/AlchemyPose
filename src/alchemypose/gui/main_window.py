@@ -33,6 +33,7 @@ from alchemypose.inference import weights
 from alchemypose.inference.engine import PoseEngine
 
 if TYPE_CHECKING:
+    from alchemypose.gui.body import BodySource
     from alchemypose.gui.bridge import WorkerBridge
     from alchemypose.gui.export import SavePrompt
     from alchemypose.inference.video import FrameEngine
@@ -70,6 +71,22 @@ def ask_training_urdf(parent: QWidget) -> Path | None:
     """A file dialog for the training URDF (the G1 the policy is trained on)."""
     name, _ = QFileDialog.getOpenFileName(
         parent, "The URDF the policy is trained on (e.g. the G1 with Inspire hands)", "", "URDF (*.urdf)"
+    )
+    return Path(name) if name else None
+
+
+def ask_body_motion(parent: QWidget) -> Path | None:
+    """A file dialog for a fitted body's motion (PromptHMR's ``smplx.npz``)."""
+    name, _ = QFileDialog.getOpenFileName(
+        parent, "SMPL-X motion fitted to this clip (e.g. PromptHMR's smplx.npz)", "", "SMPL-X motion (*.npz)"
+    )
+    return Path(name) if name else None
+
+
+def ask_body_model(parent: QWidget) -> Path | None:
+    """A file dialog for the user's own SMPL-X model (``SMPLX_NEUTRAL.npz``)."""
+    name, _ = QFileDialog.getOpenFileName(
+        parent, "Your SMPL-X model (SMPLX_NEUTRAL.npz, from smpl-x.is.tue.mpg.de)", "", "SMPL-X model (*.npz)"
     )
     return Path(name) if name else None
 
@@ -217,6 +234,11 @@ class MainWindow(QMainWindow):
         #: Asks which URDF a BeyondMimic policy is trained on (``None``: cancelled).
         self.training_urdf_prompt: Callable[[QWidget], Path | None] = ask_training_urdf
         self._training_urdf: Path | None = None
+        #: Ask for a fitted body's motion, and (once a session) the user's SMPL-X model.
+        self.body_motion_prompt: Callable[[QWidget], Path | None] = ask_body_motion
+        self.body_model_prompt: Callable[[QWidget], Path | None] = ask_body_model
+        self._body_model_path: Path | None = None
+        self._body_frame: tuple[int, tuple[float, float] | None] | None = None
 
         self.canvas = PoseCanvas()
         self.canvas_overlay = PoseOverlay(self.canvas)
@@ -256,6 +278,9 @@ class MainWindow(QMainWindow):
         self.robot_view.setMinimumWidth(300)
         self.robot_view.hide()
         self.robot = RobotController(parent=self)
+        from alchemypose.gui.body import BodyController
+
+        self.body = BodyController(parent=self)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(stage)
@@ -278,6 +303,7 @@ class MainWindow(QMainWindow):
 
         self._build_toolbar()
         self._build_export_menu()
+        self._build_body_menu()
 
         self.presets.preset_chosen.connect(self._apply_preset)
         self.layers.selection_changed.connect(self._on_selection_changed)
@@ -320,6 +346,8 @@ class MainWindow(QMainWindow):
         self.live.frame_ready.connect(self._on_live_frame)
         self.live.failed.connect(self._on_live_failed)
         self.robot.model_ready.connect(self._on_robot_model)
+        self.body.ready.connect(self._on_body_ready)
+        self.body.failed.connect(self._on_body_failed)
         self.robot.progress.connect(self._on_robot_progress)
         self.robot.motion_ready.connect(self._on_robot_motion)
         self.robot_view.timing_changed.connect(self.robot.set_timing)
@@ -460,12 +488,35 @@ class MainWindow(QMainWindow):
         has_3d = result is not None and any(
             p.keypoints_3d is not None for f in result.frames[:1] for p in f.people
         )
-        wanted = has_3d or self._preset == "3d"
+        body = self._shown_body()
+        wanted = has_3d or self._preset == "3d" or body is not None
         if wanted != self.view3d.isVisible():
             self.view3d.setVisible(wanted)
             self._share_width()
         if wanted:
             self.view3d.set_geometry(build(result, self._effective_selection(), self._confidence_threshold))
+        self._refresh_body()
+
+    def _shown_body(self) -> BodySource | None:
+        show = getattr(self, "body_show_action", None)
+        return self.body.source if show is not None and show.isChecked() else None
+
+    def _refresh_body(self) -> None:
+        """The fitted body at the clip frame on screen, over the skeleton of the person the G1 follows."""
+        from alchemypose.gui.view3d.geometry import hips_at
+
+        body = self._shown_body()
+        if body is None or not self.video.is_open:
+            self._body_frame = None
+            if self.view3d.last_body is not None:
+                self.view3d.set_body(None)
+            return
+        frame = self.video.frame_index
+        anchor = hips_at(self._result, self._effective_selection(), self._confidence_threshold, self._robot_track())
+        if (frame, anchor) == self._body_frame:
+            return                      # a slowed timeline shows a clip frame many times over
+        self._body_frame = (frame, anchor)
+        self.view3d.set_body(body.mesh(frame, anchor or (0.0, 0.0)), body.model.faces)
 
     def _share_width(self) -> None:
         """Split the width between picture, 3D and controls whenever a panel comes or goes.
@@ -524,6 +575,11 @@ class MainWindow(QMainWindow):
         if not self.robot_action.isChecked() or self.robot.robot is None:
             return
         if self.video.is_open:
+            body = self.body.source
+            if body is not None and self.body_follow_action.isChecked():
+                # The fitted body is its own 3D: the clip's analysis is not needed.
+                self.robot.retarget(body.frames, 0, to_world=body.to_world)
+                return
             result = self.video.result
             if result is None:
                 self.set_status("G1: waiting for the clip's analysis ...")
@@ -593,6 +649,93 @@ class MainWindow(QMainWindow):
             self.robot_view.set_pose(*pose, human=human, targets=targets)
 
     # ------------------------------------------------------------------ export
+
+    # ------------------------------------------------------------ fitted body
+
+    def _build_body_menu(self) -> None:
+        menu = self.menuBar().addMenu("Body")
+        self.body_load_action = QAction("Load SMPL-X body for this clip…", self)
+        self.body_load_action.setToolTip(
+            "A body fitted to the clip by another model (PromptHMR's smplx.npz), on your own SMPL-X model"
+        )
+        self.body_load_action.triggered.connect(self._load_body)
+        self.body_show_action = QAction("Show the body in 3D", self)
+        self.body_show_action.setCheckable(True)
+        self.body_show_action.setChecked(True)
+        self.body_show_action.toggled.connect(lambda _on: self._refresh_3d())
+        self.body_follow_action = QAction("G1 follows the body", self)
+        self.body_follow_action.setCheckable(True)
+        self.body_follow_action.setToolTip("Retarget the G1 from the fitted body instead of the video's 3D")
+        self.body_follow_action.toggled.connect(lambda _on: self._retarget_current())
+        self.body_drop_action = QAction("Remove the body", self)
+        self.body_drop_action.triggered.connect(self._drop_body)
+        for action in (self.body_load_action, self.body_show_action, self.body_follow_action, self.body_drop_action):
+            menu.addAction(action)
+        self._update_body_actions()
+
+    def _update_body_actions(self) -> None:
+        loaded = self.body.source is not None
+        for action in (self.body_follow_action, self.body_drop_action):
+            action.setEnabled(loaded)
+
+    def _load_body(self) -> None:
+        """Ask for a fitted body's motion (and, once, the SMPL-X model), then load it beside the open clip."""
+        info = self.video.info if self.video.is_open else None
+        if info is None:
+            self.set_status("Open the video the body was fitted to first.")
+            return
+        motion = self.body_motion_prompt(self)
+        if motion is None:
+            return
+        model = self._body_model_path or self.body_model_prompt(self)
+        if model is None:
+            return
+        self._body_model_path = model
+        import numpy as np
+
+        result = self.video.result
+        video: list[np.ndarray | None] = [None] * info.frame_count
+        if result is not None:
+            for i, frame in enumerate(result.frames[: info.frame_count]):
+                person = next((p for p in frame.people if p.track_id == 0), None)
+                if person is not None and person.keypoints_3d is not None:
+                    video[i] = person.keypoints_3d.astype(np.float64)
+        self.set_status(f"Loading the body from {motion.name} ...")
+        self.body.load(motion, model, info.fps, video)
+
+    def _on_body_ready(self, source: object) -> None:
+        from alchemypose.gui.body import BodySource
+
+        assert isinstance(source, BodySource)
+        self._update_body_actions()
+        info = self.video.info
+        frames = info.frame_count if info is not None else source.count
+        fit = (
+            f"turned onto the video's 3D (RMS {source.fit_miss_m * 100:.1f} cm)"
+            if source.fit_miss_m is not None else "no 3D in the clip to align it to: shown facing you"
+        )
+        length = "" if source.count == frames else f" · {source.count} of the clip's {frames} frames, from the first"
+        self.set_status(f"Body · {source.path.name} · {fit}{length}")
+        self._body_frame = None
+        self._refresh_3d()
+        if self.body_follow_action.isChecked():
+            self._retarget_current()
+
+    def _on_body_failed(self, message: str) -> None:
+        self._update_body_actions()
+        self.set_status(f"Body not loaded: {message}")
+
+    def _drop_body(self) -> None:
+        """Forget the fitted body: it belongs to the clip it was loaded for."""
+        had = self.body.source is not None
+        self.body.clear()
+        self._body_frame = None
+        if self.view3d.last_body is not None:
+            self.view3d.set_body(None)
+        if hasattr(self, "body_follow_action"):
+            self._update_body_actions()
+            if had and self.body_follow_action.isChecked() and self.video.is_open:
+                self._retarget_current()
 
     def _build_export_menu(self) -> None:
         menu = self.menuBar().addMenu("Export")
@@ -681,6 +824,8 @@ class MainWindow(QMainWindow):
         from alchemypose.robot.retarget import Retargeter
 
         source = self._pending_source or ""
+        if self.body.source is not None and self.body_follow_action.isChecked():
+            source = str(self.body.source.path)          # the G1 on screen follows the fitted body
         max_speed, stretch, hands = self.robot.max_speed, self.robot.stretch, self.robot.hands
 
         def write(path: Path) -> None:
@@ -750,6 +895,7 @@ class MainWindow(QMainWindow):
             self.live.stop()
             self.set_status("Webcam off.")
             return
+        self._drop_body()
         if self.video.is_open:
             self.video.close()
         self.transport.hide()
@@ -800,6 +946,7 @@ class MainWindow(QMainWindow):
         """Show the image immediately, then detect in the background."""
         from alchemypose.media.image import load_image
 
+        self._drop_body()
         self._leave_video()
         try:
             image = load_image(path)
@@ -824,6 +971,7 @@ class MainWindow(QMainWindow):
 
     def open_video(self, path: Path) -> None:
         """Show frame 0 at once, analyse every frame in the background, play meanwhile."""
+        self._drop_body()
         self._leave_live()
         self.robot.cancel()
         self._result = None
