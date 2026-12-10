@@ -16,3 +16,7 @@ class InferenceError(AlchemyPoseError):
 
 class TrainingAssetError(AlchemyPoseError, ValueError):
     """A training URDF (or a motion meant for it) does not have the joints and bodies a trainer expects."""
+
+
+class BodyModelError(AlchemyPoseError, ValueError):
+    """An SMPL-X model or motion file that cannot be used: missing, a .pkl, or the wrong shape."""

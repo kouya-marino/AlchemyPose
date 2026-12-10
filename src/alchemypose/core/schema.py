@@ -26,6 +26,7 @@ class Space(str, Enum):
     NORMALIZED = "normalized"    # 2D, 0..1 of image size
     CAMERA_M = "camera_m"        # 3D, metres, camera-centred
     ROOT_REL = "root_rel"        # 3D, metres, relative to the pelvis
+    WORLD_M = "world_m"          # 3D, metres, a gravity-aligned world: z up (a fitted body model)
 
 
 @dataclass(frozen=True)

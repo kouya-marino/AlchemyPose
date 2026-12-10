@@ -416,7 +416,9 @@ def video(
 
 @app.command()
 def retarget(
-    path: Path = typer.Argument(..., help="Video to put on the Unitree G1."),
+    path: Path = typer.Argument(
+        ..., help="Video to put on the Unitree G1, or SMPL-X motion (.npz, e.g. PromptHMR's) with --body-model."
+    ),
     npz_out: Path | None = typer.Option(None, "--npz", help="Write the reference motion as .npz (named arrays)."),
     csv_out: Path | None = typer.Option(None, "--csv", help="Also write Unitree's 36-column CSV (quaternion xyzw)."),
     bm_out: Path | None = typer.Option(
@@ -451,14 +453,24 @@ def retarget(
         help="Run the person detector every N frames; crop the rest from the last pose. "
         "Faster analysis; 1 (every frame) is what the defaults were measured with.",
     ),
+    body_model: Path | None = typer.Option(
+        None, "--body-model",
+        help="Your SMPL-X model (SMPLX_NEUTRAL.npz, or its folder), for an SMPL-X motion. "
+        "Licensed by MPI; download it yourself from smpl-x.is.tue.mpg.de.",
+    ),
 ) -> None:
-    """Retarget a video onto the Unitree G1 and write reference motion to train a policy from.
+    """Retarget a video, or a fitted SMPL-X motion, onto the Unitree G1 and write reference motion.
 
     Kinematic reference only: for training and simulation, never for playing
     straight onto a robot.
     """
     if not path.exists():
         raise _fail(f"{path} not found.")
+    smplx_input = path.suffix.lower() == ".npz"
+    if smplx_input and body_model is None:
+        raise _fail("an SMPL-X motion needs --body-model: the SMPLX_NEUTRAL.npz you downloaded from MPI.")
+    if body_model is not None and not smplx_input:
+        raise _fail("--body-model is for an SMPL-X motion (.npz); a video needs none.")
     if root not in ("fixed", "planted"):
         raise _fail("--root must be fixed or planted.")
     if stretch not in ("local", "even"):
@@ -499,20 +511,30 @@ def retarget(
     from alchemypose.robot.urdf import load_urdf
 
     try:
-        reader = open_video(path)
-        try:
-            _fetch_weights("3d")
-            result, _cached = cached_analysis(
-                path, lambda: RTMWEngine(preset="3d"), reader, preset="3d", det_interval=det_interval,
-                use_cache=use_cache,
-            )
-            fps = reader.info.fps
-        finally:
-            reader.close()
+        if smplx_input and body_model is not None:
+            from alchemypose.core.body_model import BodyModel, BodyMotion, to_frames
+
+            # A fitted body is in a gravity-aligned world already (z up), and
+            # smooth: no keypoint smoothing, and no estimate of which way is up.
+            fitted = BodyMotion.load(path)
+            frames, fps = to_frames(BodyModel.load(body_model), fitted), fitted.fps
+            to_world: np.ndarray | None = np.eye(3)
+        else:
+            reader = open_video(path)
+            try:
+                _fetch_weights("3d")
+                result, _cached = cached_analysis(
+                    path, lambda: RTMWEngine(preset="3d"), reader, preset="3d", det_interval=det_interval,
+                    use_cache=use_cache,
+                )
+                fps = reader.info.fps
+            finally:
+                reader.close()
+            frames, to_world = smooth_frames(result.frames, fps), None
         robot_dir = assets.ensure_g1()
         robot = load_urdf(robot_dir / assets.URDF)
         retargeter = Retargeter(robot, hands=hands)
-        motion = retargeter.retarget(smooth_frames(result.frames, fps), track_id=track)
+        motion = retargeter.retarget(frames, track_id=0 if smplx_input else track, to_world=to_world)
         reference = export.build_reference(
             motion, retargeter, root=root, slowdown=slowdown, budget=budget,  # type: ignore[arg-type]
             max_speed=max_speed if max_speed > 0 else None, stretch=stretch,  # type: ignore[arg-type]

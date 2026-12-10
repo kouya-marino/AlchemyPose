@@ -19,6 +19,13 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v4.6.0 — from a fitted body · 4.6.0 · 2026-12-10
+
+The G1 can be retargeted from SMPL-X — a body fitted to the video over time by a model
+such as PromptHMR — instead of from the video's frame-by-frame 3D: steadier depth, a
+deeper crouch where the dancer crouches, hands that meet where theirs do. The SMPL-X
+model stays the user's own download. Showing that body in the window comes next.
+
 ### v4.5.0 — legs that stay apart and bend forward · 4.5.0 · 2026-12-10
 
 The G1's legs are kept out of each other, and a hip turns its leg no further than a

@@ -9,6 +9,40 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [4.6.0] — 2026-12-10
+
+A fitted SMPL-X body as the source, in place of the video's own 3D.
+
+### Added
+
+- **`alchemypose retarget smplx.npz --body-model PATH`**: the G1 retarget, slow-down
+  and every output (`--npz`, `--csv`, `--beyondmimic`) from SMPL-X parameters, such as
+  the `smplx.npz` PromptHMR's pipeline writes. `--body-model` is the user's own
+  `SMPLX_NEUTRAL.npz` (or its folder): MPI's licence forbids redistributing it, so it is
+  not in the package, and nothing imports the `smplx` package (same licence).
+- **`core.body_model`**: `BodyModel.load` reads the model's plain arrays with
+  `allow_pickle=False` and refuses the `.pkl`; `BodyMotion.load`; `pose` (forward
+  kinematics), `skin` (linear blend skinning, no pose correctives), `wholebody` (55
+  joints and six foot vertices onto COCO-WholeBody: body, feet, hand roots and finger
+  joints scored 1, face and fingertips 0) and `to_frames`.
+- **`Space.WORLD_M`** (metres, gravity-aligned, z up). `foot_plant` measures such a
+  person's feet by their speed in the world, in torso lengths, instead of in the image.
+- **`Retargeter.retarget(..., to_world=...)`**: a source already in a gravity-aligned
+  world passes its rotation instead of having up estimated (a dancer leaning forward all
+  clip tilts the estimate).
+- Tests on a synthetic stand-in model (SMPL-X's joint tree, a made-up T-pose), and one
+  on the real model when `ALCHEMYPOSE_SMPLX_MODEL` points at it.
+
+### Measured
+
+On two Awa Odori tutorial clips, from RTMW3D → from PromptHMR's SMPL-X, exported at
+3 rad/s, MuJoCo with the Inspire-hand model: men's median miss 4.0 → 2.3 cm, knees
+bent 51° → 80° (GMR from the same SMPL-X: 78°), slowed 1.66× → 1.22×, frames touching
+0 → 0; women's miss 5.1 → 1.6 cm, slowed 2.01× → 1.37×, frames touching 24 → 2. Each
+joint correlates with GMR's same-side joint (0.95–1.00 for hip pitch, knee, shoulder
+pitch and roll), not the other side's. From a video, every output is identical to
+4.5.0's (three clips).
+
 ## [4.5.0] — 2026-12-10
 
 The G1's legs: kept out of each other, and never wound round.
@@ -1011,7 +1045,8 @@ than Fixed: nothing in this repository was ever broken by it.
   have merged into an empty `main`. From v2 the branch-and-pull-request convention in
   `todo.md` applies.
 
-[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.5.0...HEAD
+[Unreleased]: https://github.com/kouya-marino/AlchemyPose/compare/v4.6.0...HEAD
+[4.6.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.5.0...v4.6.0
 [4.5.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.1...v4.5.0
 [4.4.1]: https://github.com/kouya-marino/AlchemyPose/compare/v4.4.0...v4.4.1
 [4.4.0]: https://github.com/kouya-marino/AlchemyPose/compare/v4.3.1...v4.4.0
