@@ -44,3 +44,15 @@ def test_a_job_that_cannot_count_shows_a_busy_bar(qtbot) -> None:  # type: ignor
     progress = JobProgress(host, lambda _line: None)
     progress.start("Loading the Unitree G1")
     assert progress.bar.maximum() == 0 and not progress.bar.isHidden()
+
+
+def test_a_job_in_stages_counts_stages_not_frames(qtbot) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtWidgets import QWidget
+
+    host = QWidget()
+    qtbot.addWidget(host)
+    lines: list[str] = []
+    progress = JobProgress(host, lines.append)
+    progress.stage("Fitting the body (GVHMR)", 3, 7, "2d pose")
+    assert progress.bar.maximum() == 7 and progress.bar.value() == 2, "stage 3 under way: two done"
+    assert lines[-1].startswith("Fitting the body (GVHMR) · 3/7 2d pose · ") and "frames" not in lines[-1]

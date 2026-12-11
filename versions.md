@@ -19,6 +19,13 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.1.0 — a body for any video · 5.1.0 · 2026-12-11
+
+`fit-body` and a Body-menu item run the user's own GVHMR on any clip and save the
+fitted SMPL-X body beside it, so every dance gets the steadier, fitted body the two
+Awa Odori clips had from PromptHMR — on a GPU of its own, or beside another program
+holding most of it, with the image models on the CPU.
+
 ### v5.0.1 — feet that can stay on the floor · 5.0.1 · 2026-12-11
 
 The lift limit goes down to 0: both soles stay on the floor, a leg stepping round the

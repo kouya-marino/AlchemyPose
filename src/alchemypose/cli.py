@@ -762,6 +762,91 @@ def retarget_batch(
         raise typer.Exit(code=1)
 
 
+@app.command("fit-body")
+def fit_body(
+    paths: list[Path] = typer.Argument(..., help="Videos, or folders of videos, to fit an SMPL-X body to."),
+    out: Path | None = typer.Option(
+        None, "--out", help="Where to write the body (one video only). Default: <video name>.smplx.npz beside "
+        "each video, where the window and 'retarget' find it.",
+    ),
+    gvhmr: Path | None = typer.Option(
+        None, "--gvhmr", help="Your GVHMR folder. Default: ALCHEMYPOSE_GVHMR, the one the window remembers, "
+        "~/tools/GVHMR or ~/GVHMR.",
+    ),
+    moving_camera: bool = typer.Option(
+        False, "--moving-camera", help="The camera turns during the clip: estimate its turn (slower). "
+        "Default: a still camera, as dance videos mostly are.",
+    ),
+    force: bool = typer.Option(False, "--force", help="Replace a body already beside a video."),
+) -> None:
+    """Fit an SMPL-X body to videos with your own GVHMR install (research use only; not shipped here).
+
+    Each body is written beside its video, so 'alchemypose retarget' of the
+    .smplx.npz and the window's Body menu use it. Needs a CUDA GPU with about
+    4 GB free. A video that already has a body is skipped (--force to redo it);
+    one that fails is reported and the rest carry on.
+    """
+    from alchemypose.inference import gvhmr as gv
+    from alchemypose.media.video import is_video_path
+
+    videos: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            videos.extend(sorted(p for p in path.iterdir() if p.is_file() and is_video_path(p)))
+        elif path.is_file():
+            videos.append(path)
+        else:
+            raise _fail(f"{path} not found.")
+    if not videos:
+        raise _fail("no videos to fit.")
+    if out is not None and len(videos) > 1:
+        raise _fail("--out names one file: give one video, or leave it out to write each body beside its video.")
+    install = gv.find_install(gvhmr)
+    if install is None:
+        where = gvhmr if gvhmr is not None else "~/tools/GVHMR"
+        raise _fail(
+            f"no GVHMR install at {where}: clone https://github.com/zju3dv/GVHMR there and follow its install "
+            "guide (README: 'Fit a body with GVHMR'), or point --gvhmr at yours."
+        )
+    import time
+
+    from alchemypose.core.body_model import BodyMotion
+
+    failed = skipped = 0
+    for number, video in enumerate(videos, 1):
+        target = out if out is not None else gv.beside(video)
+        head = f"[{number}/{len(videos)}] {video.name}" if len(videos) > 1 else video.name
+        if target.exists() and not force:
+            if len(videos) == 1:
+                raise _fail(f"{target} already exists: --force to replace it.")
+            typer.echo(f"{head}: has a body already ({target.name}), skipped; --force to redo it", err=True)
+            skipped += 1
+            continue
+        started = time.perf_counter()
+
+        def stage(s: object, started: float = started) -> None:
+            assert isinstance(s, gv.Stage)
+            typer.echo(f"  {s.index}/{s.count} {s.name} ({time.perf_counter() - started:.0f} s)", err=True)
+
+        typer.echo(f"{head}: fitting with GVHMR at {install.folder}", err=True)
+        try:
+            written = gv.fit(video, target, install, moving_camera=moving_camera, on_stage=stage)
+        except gv.GvhmrError as exc:
+            if len(videos) == 1:
+                raise _fail(str(exc)) from exc
+            typer.echo(f"{head}: failed: {exc}", err=True)
+            failed += 1
+            continue
+        motion = BodyMotion.load(written)
+        typer.echo(
+            f"Wrote {written}: {motion.frames} frames at {motion.fps:g} fps, in {time.perf_counter() - started:.0f} s"
+        )
+    if len(videos) > 1:
+        typer.echo(f"{len(videos) - failed - skipped} fitted, {skipped} skipped, {failed} failed", err=True)
+    if failed:
+        raise typer.Exit(code=1)
+
+
 def _checked_gltf_preset(gltf_out: Path | None, preset: str) -> None:
     """Refuse ``--gltf`` up front on a preset with no depth head, before minutes of inference."""
     if gltf_out is not None and weights.REGISTRY[weights.PRESETS[preset][1]].z_range is None:
