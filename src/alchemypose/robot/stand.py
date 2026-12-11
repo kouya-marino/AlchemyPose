@@ -87,7 +87,8 @@ Settle = Callable[[F64], F64]
 
 
 def _move(
-    q_from: F64, q_to: F64, limits: F64, fps: float, budget: float, max_speed: float | None, settle: Settle | None
+    q_from: F64, q_to: F64, limits: F64, fps: float, budget: float, max_speed: float | None, settle: Settle | None,
+    hands: Callable[[F64], F64] | None = None,
 ) -> F64:
     """``(n, J)``: the move from ``q_from`` (exclusive) to ``q_to`` (inclusive), within the joints' speeds.
 
@@ -103,33 +104,65 @@ def _move(
         return frames
     # In order, so neighbouring frames are pushed the same way round.
     frames = settle_along(settle, frames, float(caps.min()) / fps)
-    path = np.vstack([q_from, frames])
-    times = np.arange(len(path)) / fps
-    factors = stretch_factors(path, times, caps, "local")
-    if factors.max() <= 1.0 + 1e-9:
-        return frames
-    _robot_t, source = warp(times, factors, fps)
-    slowed = np.stack([np.interp(source, times, path[:, j]) for j in range(path.shape[1])], axis=1)
-    return slowed[1:]
+
+    def slowed(frames: F64) -> F64:
+        path = np.vstack([q_from, frames])
+        times = np.arange(len(path)) / fps
+        factors = stretch_factors(path, times, caps, "local")
+        if factors.max() <= 1.0 + 1e-9:
+            return frames
+        _robot_t, source = warp(times, factors, fps)
+        return np.stack([np.interp(source, times, path[:, j]) for j in range(path.shape[1])], axis=1)[1:]
+
+    if hands is not None:
+        # A settle that must arrive on its end pose lets go of its correction
+        # before it gets there: the hands are kept apart over the whole move
+        # (``Retargeter.keep_hands_apart``), its ends left as they are, before
+        # it is slowed wherever that made a joint too fast.
+        frames = np.vstack([hands(np.vstack([q_from, frames]))[1:-1], frames[-1:]])
+    return slowed(frames)
 
 
 def lead_in(
     stand: F64, first: F64, limits: F64, fps: float, budget: float = DEFAULT_BUDGET,
-    max_speed: float | None = None, settle: Settle | None = None,
+    max_speed: float | None = None, settle: Settle | None = None, hands: Callable[[F64], F64] | None = None,
+    opening: Callable[[F64], F64 | None] | None = None,
 ) -> F64:
-    """``(n, J)``: standing held for ``HOLD_S``, then a move that ends on ``first`` (exclusive)."""
+    """``(n, J)``: standing held for ``HOLD_S``, then a move that ends on ``first`` (exclusive).
+
+    ``opening(pose)`` is ``pose`` with its hands opened apart, or ``None`` if
+    they are apart already: a clip that begins with the hands together is
+    approached through it, the arms raised apart and then closed, rather than
+    brought up past each other.
+    """
     hold = int(round(HOLD_S * fps))
-    move = _move(stand, first, limits, fps, budget, max_speed, settle)[:-1]   # the clip's first frame ends it
+    via = opening(first) if opening is not None else None
+    if via is None:
+        # The clip's first frame ends it.
+        move = _move(stand, first, limits, fps, budget, max_speed, settle, hands)[:-1]
+    else:
+        move = np.vstack([_move(stand, via, limits, fps, budget, max_speed, settle, hands),
+                          _move(via, first, limits, fps, budget, max_speed, settle, hands)[:-1]])
     return np.vstack([np.tile(stand, (hold + 1, 1)), move])
 
 
 def lead_out(
     last: F64, stand: F64, limits: F64, fps: float, budget: float = DEFAULT_BUDGET,
-    max_speed: float | None = None, settle: Settle | None = None,
+    max_speed: float | None = None, settle: Settle | None = None, hands: Callable[[F64], F64] | None = None,
+    opening: Callable[[F64], F64 | None] | None = None,
 ) -> F64:
-    """``(n, J)``: a move from ``last`` (exclusive) to standing, then standing held for ``HOLD_S``."""
+    """``(n, J)``: a move from ``last`` (exclusive) to standing, then standing held for ``HOLD_S``.
+
+    ``opening`` as for ``lead_in``: hands together at the end of a clip are
+    opened apart first, then lowered.
+    """
     hold = int(round(HOLD_S * fps))
-    move = _move(last, stand, limits, fps, budget, max_speed, settle)
+    via = opening(last) if opening is not None else None
+    if via is None:
+        move = _move(last, stand, limits, fps, budget, max_speed, settle, hands)
+    else:
+        move = np.vstack([_move(last, via, limits, fps, budget, max_speed, settle, hands),
+                          _move(via, stand, limits, fps, budget, max_speed, settle, hands)])
     return np.vstack([move, np.tile(stand, (hold, 1))])
 
 
@@ -144,6 +177,8 @@ class Padding:
 def with_stand(
     motion: RobotMotion, limits: F64, sole_height: object, budget: float = DEFAULT_BUDGET,
     max_speed: float | None = None, settle: Settle | None = None,
+    hands: Callable[[F64], F64] | None = None,
+    opening: Callable[[F64], F64 | None] | None = None,
 ) -> tuple[RobotMotion, Padding]:
     """``motion`` with a lead-in from standing and a lead-out back to it, at its own frame rate.
 
@@ -169,8 +204,8 @@ def with_stand(
     held_height[last + 1:] = held_height[last]
     fps = motion.fps
     stand = stand_q(motion.joint_names)
-    before = lead_in(stand, q[first], limits, fps, budget, max_speed, settle)
-    after = lead_out(q[-1], stand, limits, fps, budget, max_speed, settle)
+    before = lead_in(stand, q[first], limits, fps, budget, max_speed, settle, hands, opening)
+    after = lead_out(q[-1], stand, limits, fps, budget, max_speed, settle, hands, opening)
     lead, tail = len(before), len(after)
 
     rotation = np.concatenate([

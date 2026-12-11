@@ -40,6 +40,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from alchemypose import __version__
+from alchemypose.robot.looping import LoopWindow, loop, loops_for, windows
 from alchemypose.robot.retarget import (
     FOOT_RAISED_FREE_M,
     FOOT_RAISED_FROM_M,
@@ -167,6 +168,50 @@ def _soles(retargeter: Retargeter, q: F64, yaw: F64, height: F64) -> dict[str, F
     return out
 
 
+def _clip_seconds(motion: RobotMotion, frame: object) -> float | None:
+    """Seconds into the clip of ``motion``'s frame ``frame`` (``None`` for none)."""
+    if frame is None:
+        return None
+    return float(motion.times[int(frame)] - motion.times[0])  # type: ignore[call-overload]
+
+
+#: The deepest dip under the hand gap ``_hands_after_timing`` opens back.
+HANDS_AFTER_TIMING_M = 0.005
+
+
+def _hands_after_timing(
+    timed: RobotMotion, retargeter: Retargeter, caps: F64 | None, stretch: Stretch, fps: float
+) -> RobotMotion:
+    """``timed`` with any pose the timing made between two others opened back to the hand gap.
+
+    Slowing a path samples it between its poses, and with the hands passing
+    by each other a pose in between can be closer than either (0.6 mm under
+    the gap, once, on the women's Awa Odori video). Those poses get the hand
+    fix (``Retargeter.settle_with_hands``); where that makes a joint faster
+    than ``caps``, the motion is slowed there again, at most twice. Only dips
+    of up to ``HANDS_AFTER_TIMING_M``: a crossing the path could not resolve
+    is deeper, reported, and left as it is.
+    """
+    if retargeter.hand_gap <= 0.0 or len(timed.q) < 2:
+        return timed
+    for _ in range(3):
+        q = timed.q.copy()
+        gaps = [retargeter.hand_gap_at(x) for x in q]
+        under = [i for i, g in enumerate(gaps) if retargeter.hand_gap - HANDS_AFTER_TIMING_M <= g < retargeter.hand_gap]
+        if not under:
+            return timed
+        for i in under:
+            q[i] = retargeter.settle_with_hands(q[i])
+        timed = replace(timed, q=q)
+        if caps is None:
+            return timed
+        if (np.abs(np.diff(q, axis=0)) * timed.fps <= caps + 1e-9).all():
+            return timed
+        again = fit_speed(replace(timed, extras={**timed.extras, "clip_fps": fps}), caps, stretch, fps=fps)
+        timed = replace(again, extras={**again.extras, "stretch": timed.extras.get("stretch", 1.0)})
+    return timed
+
+
 def build_reference(
     motion: RobotMotion,
     retargeter: Retargeter,
@@ -178,8 +223,15 @@ def build_reference(
     stretch: Stretch = "local",
     source: str = "",
     stand: bool = True,
+    loops: int = 1,
+    duration_s: float | None = None,
 ) -> ReferenceMotion:
     """Turn a retargeted clip into a training reference.
+
+    ``loops`` > 1 repeats the best-matching window of the slowed dance that
+    many times, cross-faded at each seam (``robot.looping``), the standing
+    moves added once; ``duration_s`` picks the number of loops that comes
+    closest to that length instead.
 
     ``slowdown`` plays the motion that many times slower. ``"auto"`` stretches
     it until every joint stays within its allowed speed — ``budget`` of its
@@ -200,19 +252,37 @@ def build_reference(
                    times=trimmed.times - trimmed.times[0], clip_time=np.asarray(clip0, dtype=np.float64).copy())
     fps = trimmed.fps
     crossings, crossing_depth = 0, 0.0
+    hands: dict[str, object] = {}
     if slowdown == "auto":
         # Slowed, the robot performs every pose between two clip frames: make
         # those feasible first, then time them (see ``Retargeter.dense_path``).
         dense = retargeter.dense_path(base)
         crossings = int(dense.extras["crossings"])  # type: ignore[call-overload]
         crossing_depth = float(dense.extras["crossing_depth_m"])  # type: ignore[arg-type]
+        hands = {key: value for key, value in dense.extras.items() if key.startswith(("hand_gap", "crossing"))}
         timed = fit_speed(dense, caps, stretch, fps=fps)
     else:
         factor = max(1.0, float(slowdown))
         stretch = "even"
+        # No path between the frames here (a set factor), so the hands are
+        # kept apart at the clip's own frames only.
+        kept, hands = retargeter.keep_hands_apart(base.q)
+        base = replace(base, q=kept)
         timed = base
         if factor > 1.0 + 1e-9 and len(base.q) > 1:
             timed = stretch_motion(base, np.full(len(base.q) - 1, factor))
+    timed = _hands_after_timing(timed, retargeter, caps if slowdown == "auto" else None, stretch, fps)
+    once_s = float(timed.times[-1] - timed.times[0]) if len(timed.times) > 1 else 0.0
+    window: LoopWindow | None = None
+    if loops > 1 or duration_s is not None:
+        if duration_s is not None:
+            stand_s = 0.0
+            if stand and len(timed.q) > 1:
+                pose = stand_q(list(trimmed.joint_names))
+                stand_s = (len(lead_in(pose, timed.q[0], limits, fps, budget, max_speed))
+                           + len(lead_out(timed.q[-1], pose, limits, fps, budget, max_speed))) / fps
+            loops = loops_for(duration_s, timed, windows(timed)[0], stand_s)
+        timed, window = loop(timed, loops, retargeter)
     stretched = len(timed.q) != len(base.q) or not np.array_equal(timed.q, base.q)
     q, t = timed.q, timed.times - timed.times[0]
     clip = timed.clip_time if timed.clip_time is not None else t
@@ -222,15 +292,17 @@ def build_reference(
     if stretched:
         height = _lowpass(retargeter.sole_heights(q, np.eye(3)), TRAJECTORY_SIGMA_FRAMES)
     span = float(base.times[-1]) if len(base.times) > 1 else 0.0
-    factor = float(t[-1]) / span if span > 0 else 1.0
+    factor = once_s / span if span > 0 else 1.0                # the slowing alone, not the loops
     slowest = float(timed.extras.get("slowest", factor))  # type: ignore[arg-type]
 
     standing = np.zeros(len(t), dtype=bool)
     lead = tail = 0
     if stand and len(t) > 1:
         pose = stand_q(list(trimmed.joint_names))
-        before = lead_in(pose, q[0], limits, fps, budget, max_speed, retargeter.settle)
-        after = lead_out(q[-1], pose, limits, fps, budget, max_speed, retargeter.settle)
+        apart = retargeter.hands_kept_apart if retargeter.hand_gap > 0.0 else None
+        opening = retargeter.hands_opened if retargeter.hand_gap > 0.0 else None
+        before = lead_in(pose, q[0], limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening)
+        after = lead_out(q[-1], pose, limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening)
         lead, tail = len(before), len(after)
         upright = np.eye(3)
         q = np.vstack([before, q, after])
@@ -305,8 +377,23 @@ def build_reference(
         "peak_speed_joint": report.worst_joint,
         "peak_speed_rad_s": float(report.peak_velocity.max()),
         "hands": retargeter.hands,
+        "loops": loops if window is not None else 1,
+        "loop_window_s": [window.start / window.fps, window.end / window.fps] if window is not None else None,
+        "loop_match_rad": window.match if window is not None else None,
+        "duration_s": count / fps,
         "unresolved_crossings": crossings,
         "unresolved_crossing_depth_m": crossing_depth,
+        "unresolved_crossing_times_s": hands.get("crossing_times_s", []),
+        "crossings_before_hand_gap": hands.get("crossings_before_hand_gap", crossings),
+        "hand_gap_m": retargeter.hand_gap,
+        "min_hand_gap_m": float(min((retargeter.hand_gap_at(x) for x in q), default=0.0)),
+        "hand_gap_frames_fixed": hands.get("hand_gap_frames_fixed", 0),
+        "hand_gap_max_rad": hands.get("hand_gap_max_rad", 0.0),
+        "hand_gap_max_rad_per_joint": hands.get("hand_gap_max_rad_per_joint", {}),
+        "hand_gap_max_joint": hands.get("hand_gap_max_joint"),
+        "hand_gap_max_time_s": _clip_seconds(trimmed, hands.get("hand_gap_max_frame")),
+        "hand_gap_max_span_s": [_clip_seconds(trimmed, i) for i in hands.get("hand_gap_max_span_frames", [])] or None,  # type: ignore[attr-defined]
+        "hand_gap_widened_s": hands.get("hand_gap_widened_s", []),
         "foot_tilt_max_deg": FOOT_TILT_MAX_DEG,
         "foot_tilt_applies_to": (
             f"a foot on the floor; eased to none for a foot {FOOT_RAISED_FROM_M * 100:g}-"
@@ -435,7 +522,7 @@ def beyondmimic_arrays(reference: ReferenceMotion, training_urdf: Path) -> dict[
     nearest = np.where(blend < 0.5, i0, i1)
     standing = reference.standing[nearest] if len(reference.standing) == count else np.zeros(len(i0), dtype=bool)
     meta = reference.metadata
-    metadata = {
+    metadata: dict[str, Any] = {
         "generator": f"alchemypose {__version__}",
         "kind": "BeyondMimic training motion — kinematic reference, never for direct playback on hardware",
         "source": meta.get("source", ""),
@@ -453,6 +540,14 @@ def beyondmimic_arrays(reference: ReferenceMotion, training_urdf: Path) -> dict[
         "body_pos_w": "world position of each body's link frame",
         "resampling": "csv_to_npz.py rule, float64, true slerp for the root",
         "standing": standing.astype(int).tolist(),
+        **{key: meta[key] for key in (
+            "stand_lead_in_s", "stand_lead_out_s", "duration_s",
+            "hand_gap_m", "min_hand_gap_m", "hand_gap_frames_fixed", "hand_gap_max_rad", "hand_gap_max_rad_per_joint",
+            "hand_gap_max_joint", "hand_gap_max_time_s", "hand_gap_max_span_s", "hand_gap_widened_s",
+            "crossings_before_hand_gap",
+            "unresolved_crossings", "unresolved_crossing_depth_m", "unresolved_crossing_times_s",
+            "loops", "loop_window_s", "loop_match_rad",
+        ) if key in meta},
     }
     out: dict[str, NDArray[Any]] = {"fps": np.array([bodies.BM_FPS], dtype=np.int64)}
     for key in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w"):

@@ -47,7 +47,7 @@ balanceable.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -343,6 +343,59 @@ SETTLE_BUFFER_M = 0.01
 #: How far past its line ``Retargeter.settle`` moves what is over it, metres
 #: (or metres at ``FOOT_LEVER_M`` for a sole's tilt).
 SETTLE_MARGIN_M = 0.001
+#: The default gap kept between the two hands (any left-hand sphere and any
+#: right-hand sphere, surface to surface), metres: a margin for a policy's
+#: tracking error on the robot, not a contact line (that is ``CLEARANCE_M``).
+#: On the robot, Inspire fingers 2 cm apart in the reference collided.
+HAND_GAP_M = 0.03
+#: The hands are moved apart only while closer than this (surface to
+#: surface, before any correction), eased in from it; further apart, the arms
+#: are exactly as retargeted.
+HAND_GAP_NEAR_M = 0.10
+#: The hands are solved this much further apart than the gap: the timing moves
+#: in straight lines between poses, which sag towards each other between two
+#: poses each just at it (2.8-2.9 cm between poses at 3.1 on an Awa Odori clip).
+HAND_GAP_HEADROOM_M = 0.004
+#: A frame keeps the previous frame's way of pushing the hands apart unless
+#: another opens them with less than this share of its change: chosen afresh
+#: each frame, neighbours pushed different ways and their poses disagreed.
+HAND_GAP_SWITCH_RATIO = 0.7
+#: How much each arm joint is preferred for moving the hands apart: a cost
+#: per joint (higher: used less). Shoulder roll and yaw open the arms outwards;
+#: the elbow and the shoulder's pitch share in it at twice their cost, on both
+#: arms, so no one joint takes it all (with the elbow at three times and the
+#: pitch at 2.5, one shoulder's roll moved 0.81 rad on an Awa Odori clip; with
+#: the elbow as cheap as the shoulder, the hands' paths could no longer be
+#: bridged twice on another). The wrist turns the hand's shape, and is used least.
+HAND_GAP_COSTS = {"shoulder_roll": 1.0, "shoulder_yaw": 1.0, "elbow": 2.0, "shoulder_pitch": 2.0, "wrist": 4.0}
+#: How much wider than the gap the hands are opened, at most, half way through
+#: a stretch they cannot otherwise get through apart (``Retargeter._way_round``).
+HAND_GAP_WIDE_M = 0.04
+#: How much wider the hands are kept apart in the moves to and from standing
+#: (``Retargeter.hands_kept_apart``).
+HAND_GAP_STAND_MARGIN_M = 0.01
+#: A frame of ``keep_hands_apart`` is topped up while its hands are less than
+#: this past the gap, and every frame it changed is settled against the body
+#: again if ``HAND_GAP_SETTLE_ALL`` (else only those it left touching).
+HAND_GAP_TOPUP_M = 0.002
+#: Where ``dense_path`` finds no way from one clip frame to the next, the arms
+#: around it are opened the shoulder-first way: these costs (the elbow and the
+#: shoulder's pitch dearer), and ``HAND_GAP_WIDE_SHOULDERS_M`` past the gap at
+#: a sharp turn, over ``HAND_GAP_RETRY_S`` either side (and as long again to
+#: fade). It moves the arms more, so only where it is needed.
+HAND_GAP_COSTS_SHOULDERS = {
+    "shoulder_roll": 1.0, "shoulder_yaw": 1.0, "shoulder_pitch": 2.5, "elbow": 3.0, "wrist": 6.0,
+}
+HAND_GAP_WIDE_SHOULDERS_M = 0.07
+HAND_GAP_RETRY_S = 0.25
+HAND_GAP_SETTLE_ALL = True
+#: Two frames whose hands' bearings to each other differ by more than this,
+#: degrees, are held ``HAND_GAP_WIDE_M`` further apart (``keep_hands_apart``).
+HAND_GAP_TURN_DEG = 45.0
+#: With a hand gap, the largest step a settled way between two clip frames
+#: may take before the straight line is kept instead (``Retargeter._way_round``):
+#: 0.07 s at 3 rad/s, which the timing slows the robot through.
+CROSSING_JUMP_RAD = 0.2
 #: Steps between clip frames larger than this, radians on any joint, are
 #: split for ``Retargeter.dense_path``.
 DENSE_STEP_RAD = 0.05
@@ -377,6 +430,26 @@ def tilt_allowance(raised: float) -> float | None:
     eased = (raised - FOOT_RAISED_FROM_M) / (FOOT_RAISED_FREE_M - FOOT_RAISED_FROM_M)
     weight = 0.5 - 0.5 * np.cos(np.pi * eased)              # 0 at the floor, 1 where it is free
     return float(floor + weight * (np.pi / 2 - floor))
+
+
+def _joint_costs(names: Sequence[str], costs: dict[str, float]) -> F64:
+    """One cost per joint: the first fragment of ``costs`` in its name, else 1."""
+    out = np.ones(len(names))
+    for j, name in enumerate(names):
+        for fragment, cost in costs.items():
+            if fragment in name:
+                out[j] = cost
+                break
+    return out
+
+
+def _gaussian(values: F64, sigma: float) -> F64:
+    """Each column smoothed with a Gaussian of ``sigma`` samples, edges held."""
+    radius = max(1, int(np.ceil(3 * sigma)))
+    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(values, ((radius, radius), (0, 0)), mode="edge")
+    return np.stack([np.convolve(padded[:, j], kernel, mode="valid") for j in range(values.shape[1])], axis=1)
 
 
 def _unit(v: F64) -> F64:
@@ -584,9 +657,14 @@ class Retargeter:
         trajectory_sigma: float = TRAJECTORY_SIGMA_FRAMES,
         hands: str = "inspire",
         max_lift: float = FOOT_LIFT_MAX_M,
+        hand_gap: float = HAND_GAP_M,
     ) -> None:
         if not 0.02 < max_lift <= 1.0:
             raise ValueError(f"max_lift must be between 0.02 and 1 m, not {max_lift}")
+        if not 0.0 <= hand_gap < HAND_GAP_NEAR_M:
+            raise ValueError(f"hand_gap must be from 0 to {HAND_GAP_NEAR_M} m, not {hand_gap}")
+        #: The gap kept between the hands, metres; 0 for none (``keep_hands_apart``).
+        self.hand_gap = hand_gap
         #: How far one foot may lift above the other, metres (``--max-lift``).
         self.max_lift = max_lift
         self.robot = robot
@@ -686,6 +764,8 @@ class Retargeter:
         self._pair_a = np.array([a for a, _b in pairs], dtype=int)
         self._pair_b = np.array([b for _a, b in pairs], dtype=int)
         self._sphere_side = sides
+        self._hand_left = np.array([k for k in left if parts[k] == "hand"], dtype=int)
+        self._hand_right = np.array([k for k in right if parts[k] == "hand"], dtype=int)
         self._shapes = [
             (link, (np.add(lo, hi)) / 2, (np.subtract(hi, lo)) / 2 - radius, radius)
             for link, lo, hi, radius in BODY_SHAPES
@@ -706,6 +786,8 @@ class Retargeter:
         self._sphere_h = [_homogeneous(offset) for _link, offset, _radius, _movers in self._spheres]
         self._sphere_at = [np.array(movers, dtype=int) for _link, _offset, _radius, movers in self._spheres]
         self._arm_at = {side: np.array(movers, dtype=int) for side, movers in self._arm_movers.items()}
+        self._hand_cost = _joint_costs(robot.joint_names, HAND_GAP_COSTS)
+        self._hand_cost_shoulders = _joint_costs(robot.joint_names, HAND_GAP_COSTS_SHOULDERS)
         self._leg_at = {side: np.array(movers, dtype=int) for side, movers in self._leg_movers.items()}
         self._ankle_at = {side: np.array(movers, dtype=int) for side, movers in self._ankle_movers.items()}
         # The legs against each other, every left sphere with every right
@@ -1199,6 +1281,185 @@ class Retargeter:
     #: The name before feet and the other arm were checked too.
     clear_of_body = settle
 
+    # ---------------------------------------------------------- the hand gap
+
+    def hand_gap_at(self, q: F64) -> float:
+        """The least distance between any left-hand and any right-hand sphere at ``q``, surface to surface (m)."""
+        centres = self._sphere_centres(self.robot.forward(q))
+        return float(self._hand_distances(centres).min())
+
+    def _hand_distances(self, centres: F64) -> F64:
+        left, right = centres[self._hand_left], centres[self._hand_right]
+        gap = np.linalg.norm(left[:, None] - right[None], axis=2)
+        return np.asarray(gap - self._radii[self._hand_left][:, None] - self._radii[self._hand_right][None])
+
+    def _hands_apart(self, q: F64, normal: F64, gap: float, cost: F64 | None = None) -> F64:
+        """``q`` with the hands at least ``gap`` apart, moved along ``normal`` (left hand that way), arms only.
+
+        Least change, weighted by ``HAND_GAP_COSTS`` so that the shoulders
+        open the arms rather than the wrists turning the hands; within the
+        joint limits. Where they cannot get there, as far as they can.
+        """
+        q = q.copy()
+        target = gap + SETTLE_MARGIN_M
+        left_at, right_at = self._arm_at["left"], self._arm_at["right"]
+        for _ in range(KEEP_OUT_ITERATIONS):
+            poses, axes, origins = self.robot.forward_with_axes(q)
+            centres = self._sphere_centres(poses)
+            distances = self._hand_distances(centres)
+            close = np.argwhere(distances < target)
+            if not len(close):
+                break
+            rows = np.zeros((len(close), len(q)))
+            for r, (a, b) in enumerate(close):
+                pa, pb = centres[self._hand_left[a]], centres[self._hand_right[b]]
+                rows[r, left_at] += _dot_rows(_cross(axes[left_at], pa - origins[left_at]), normal)
+                rows[r, right_at] -= _dot_rows(_cross(axes[right_at], pb - origins[right_at]), normal)
+            need = target - distances[close[:, 0], close[:, 1]]
+            lhs = rows.T @ rows + np.diag((self.damping * (self._hand_cost if cost is None else cost)) ** 2)
+            step = np.clip(np.linalg.solve(lhs, rows.T @ need), -MAX_STEP, MAX_STEP)
+            moved = np.clip(q + step, self.lower, self.upper)
+            if np.abs(moved - q).max() < 1e-9:
+                break
+            q = moved
+        return q
+
+    def _hand_direction(self, q: F64) -> F64:
+        """The way to push the hands apart at ``q`` (left hand along it) that opens the gap with the least change."""
+        return self._hand_fix(q, direction=True)
+
+    def _hand_fix(
+        self, q: F64, direction: bool = False, prefer: F64 | None = None, gap: float | None = None,
+        cost: F64 | None = None,
+    ) -> F64:
+        """The least arm change that opens the hands to ``hand_gap`` at ``q`` (zeros if they already are).
+
+        Pushed one of three ways — apart along the line between their two
+        closest spheres, between the hands' centres, or straight sideways —
+        whichever opens the gap with the least change. One way alone is
+        sometimes very wrong: the closest pair's line, for a thumb against
+        the other palm, asked for 1.4 rad on an Awa Odori clip where pushing
+        the hands sideways took 0.19.
+        """
+        gap = self.hand_gap if gap is None else gap
+        centres = self._sphere_centres(self.robot.forward(q))
+        distances = self._hand_distances(centres)
+        if distances.min() >= gap and not direction:
+            return np.zeros_like(q)
+        a, b = np.unravel_index(int(np.argmin(distances)), distances.shape)
+        left, right = centres[self._hand_left], centres[self._hand_right]
+        side = 1.0 if left.mean(axis=0)[1] >= right.mean(axis=0)[1] else -1.0
+        best: tuple[tuple[bool, float], F64, F64] | None = None
+        target = gap + HAND_GAP_HEADROOM_M
+        ways = [left[a] - right[b], left.mean(axis=0) - right.mean(axis=0), np.array([0.0, side, 0.0])]
+        for k, apart in enumerate(([prefer] if prefer is not None else []) + ways):
+            if np.linalg.norm(apart) < 1e-9:
+                continue
+            fixed = self._hands_apart(q, _unit(apart), target, cost)
+            short = max(0.0, gap - self.hand_gap_at(fixed))
+            change = float(np.abs(fixed - q).max())
+            if prefer is not None and k > 0:
+                change /= HAND_GAP_SWITCH_RATIO           # another way must be clearly cheaper to switch to
+            score = (short > 1e-3, change)                # reached first, then the least change
+            if best is None or score < best[0]:
+                best = (score, fixed, _unit(apart))
+        if direction:
+            return np.array([0.0, side, 0.0]) if best is None else best[2]
+        return np.zeros_like(q) if best is None else best[1] - q
+
+    def keep_hands_apart(
+        self, q: F64, sigma: float = 2.0, rounds: int = 4, gap: float | None = None, shoulders: bool = False,
+    ) -> tuple[F64, dict[str, object]]:
+        """``q`` (a path, frame by frame) with the hands kept ``hand_gap`` apart, changed only where they come close.
+
+        Each frame whose hands are closer than the gap gets the least arm
+        change that opens them (``_hand_fix``), solved from its own pose.
+        Solved one by one, those fixes jump from frame to frame, so they are
+        smoothed over time (a Gaussian of ``sigma`` frames), and any frame the
+        smoothing left short is topped up in later rounds. Throughout, the
+        correction is faded with how close the hands were before any of it —
+        whole within the gap, nothing from ``HAND_GAP_NEAR_M`` — so frames
+        whose hands were that far apart are exactly as they were. Run before
+        the timing, which then slows the robot wherever the arms move faster.
+        On the women's Awa Odori clip, the hands were within 3 cm in 55% of
+        its frames (thumbs, mostly, held at the 1.5 cm contact line); the
+        median frame moved 0.04 rad. ``gap``: another gap than ``hand_gap``
+        (``hands_kept_apart``), used only if ``hand_gap`` is on. With
+        ``shoulders``, the arms are opened by the shoulders first
+        (``HAND_GAP_COSTS_SHOULDERS``) and held ``HAND_GAP_WIDE_SHOULDERS_M``
+        wider at a sharp turn: ``dense_path``'s way through a stretch it found
+        none for.
+        """
+        stats: dict[str, object] = {"hand_gap_m": self.hand_gap, "hand_gap_frames_fixed": 0, "hand_gap_max_rad": 0.0}
+        if self.hand_gap <= 0.0 or len(q) == 0:
+            return q, stats
+        gap = self.hand_gap if gap is None else min(gap, HAND_GAP_NEAR_M - 0.01)
+        before = np.array([self.hand_gap_at(x) for x in q])
+        fade = np.clip((HAND_GAP_NEAR_M - before) / (HAND_GAP_NEAR_M - gap - 0.005), 0.0, 1.0)
+        fade = 0.5 - 0.5 * np.cos(np.pi * fade)                   # 0 at HAND_GAP_NEAR_M, 1 inside the gap
+        near = (before < HAND_GAP_NEAR_M)[:, None]
+        # Where the hands' bearing to each other turns sharply between two
+        # frames, close together (three times on an Awa Odori clip, the lifted
+        # 3D turning them 55-89 degrees in a frame), the robot has to swing them
+        # round each other: both frames hold them wider apart, to make room.
+        wanted = np.full(len(q), gap)
+        bearings = np.array([self._hands_between(x) for x in q])
+        turns = np.einsum("ij,ij->i", bearings[:-1], bearings[1:]) < np.cos(np.radians(HAND_GAP_TURN_DEG))
+        wide = HAND_GAP_WIDE_SHOULDERS_M if shoulders else HAND_GAP_WIDE_M
+        cost = self._hand_cost_shoulders if shoulders else None
+        for i in np.flatnonzero(turns & (before[:-1] < HAND_GAP_NEAR_M) & (before[1:] < HAND_GAP_NEAR_M)):
+            wanted[i : i + 2] = gap + wide
+        out = q.copy()
+        for round_ in range(rounds):
+            now = np.array([self.hand_gap_at(x) for x in out])
+            needing = np.flatnonzero(now < wanted + HAND_GAP_TOPUP_M)
+            if not len(needing):
+                break
+            fixes = np.zeros_like(out)
+            previous: tuple[int, F64] | None = None
+            for i in needing:
+                prefer = previous[1] if previous is not None and previous[0] == i - 1 else None
+                want = float(wanted[i])
+                fixes[i] = self._hand_fix(out[i], prefer=prefer, gap=want, cost=cost)
+                previous = (int(i), self._hand_fix(out[i], direction=True, prefer=prefer, gap=want, cost=cost))
+            spread = _gaussian(fixes * (fade[:, None] if round_ == 0 else 1.0), sigma if round_ == 0 else 1.0)
+            # Smoothing lowers a fix's peak: where one was needed, it is whole.
+            kept, own = spread[needing], fixes[needing]
+            spread[needing] = np.where(np.abs(kept) > np.abs(own), kept, own)
+            out = np.clip(out + spread * near, self.lower, self.upper)
+        # Opening the arms can bring an arm onto the body — an upper arm onto
+        # the torso (0.7 cm), a hand onto the hip's housing (0.6 cm) on Awa
+        # Odori clips: every changed frame is settled again, body and hands.
+        for i in np.flatnonzero(np.abs(out - q).max(axis=1) > 1e-9):
+            if HAND_GAP_SETTLE_ALL or self.intrusion(out[i]) > SETTLE_BUFFER_M:
+                out[i] = self.settle_with_hands(out[i])
+        stats.update(self._correction_stats(out - q))
+        return out, stats
+
+    def _correction_stats(self, change: F64) -> dict[str, object]:
+        """How much ``keep_hands_apart`` changed a path: frames, the most, per joint, and where (frames)."""
+        changed = np.abs(change).max(axis=1)
+        stats: dict[str, object] = {
+            "hand_gap_frames_fixed": int(np.sum(changed > 1e-9)),
+            "hand_gap_max_rad": float(changed.max()) if len(changed) else 0.0,
+            "hand_gap_max_rad_per_joint": {
+                name: round(float(v), 4) for name, v in zip(self.robot.joint_names, np.abs(change).max(axis=0),
+                                                             strict=True) if v > 1e-6
+            },
+        }
+        if len(changed) and changed.max() > 1e-9:
+            frame, joint = np.unravel_index(int(np.argmax(np.abs(change))), change.shape)
+            moved = changed > 1e-3
+            start, end = frame, frame
+            while start > 0 and moved[start - 1]:
+                start -= 1
+            while end + 1 < len(moved) and moved[end + 1]:
+                end += 1
+            stats["hand_gap_max_joint"] = self.robot.joint_names[int(joint)]
+            stats["hand_gap_max_frame"] = int(frame)
+            stats["hand_gap_max_span_frames"] = [int(start), int(end)]
+        return stats
+
     def intrusion(self, q: F64, legs: bool = False) -> float:
         """How far the deepest arm sphere is inside ``CLEARANCE_M`` of the body or other arm, metres (0 if clear).
 
@@ -1226,8 +1487,38 @@ class Retargeter:
         return tilts[0], tilts[1], abs(lowest[0] - lowest[1])
 
     def settle_path(self, frames: F64, end: F64 | None = None, rate: float = DENSE_STEP_RAD) -> F64:
-        """``frames`` settled in order (see ``settle_along``); ``end``: the pose the path must reach as it is."""
-        return settle_along(self.settle, frames, rate, end is not None)
+        """``frames`` settled in order (see ``settle_along``); ``end``: the pose the path must reach as it is.
+
+        With a ``hand_gap``, each pose's hands are kept that far apart too
+        (``settle_with_hands``): the clip's own frames are apart already
+        (``keep_hands_apart``), and carried from one pose to the next, the
+        correction between them stays as smooth as the rest of the settling.
+        """
+        if self.hand_gap <= 0.0 or not len(frames):
+            return settle_along(self.settle, frames, rate, end is not None)
+        # The way apart turns, across the stretch, from how the hands are apart
+        # where it starts to how they are where it ends: held one way, a
+        # stretch whose ends are apart different ways could not land on its end.
+        first = self._hands_between(frames[0])
+        last = self._hands_between(end if end is not None else frames[-1])
+        count, done = len(frames), [0]
+
+        def settle(q: F64) -> F64:
+            fraction = (done[0] + 1) / (count + 1)
+            done[0] += 1
+            q = self.settle(q)
+            if self.hand_gap_at(q) >= self.hand_gap + HAND_GAP_HEADROOM_M / 2:
+                return q
+            way = _unit((1.0 - fraction) * first + fraction * last + 1e-9 * np.array([0.0, 1.0, 0.0]))
+            return np.clip(self._hands_apart(q, way, self.hand_gap + HAND_GAP_HEADROOM_M), self.lower, self.upper)
+
+        return settle_along(settle, frames, rate, end is not None)
+
+    def _hands_between(self, q: F64) -> F64:
+        """The unit vector from the right hand's centre to the left's at ``q``."""
+        centres = self._sphere_centres(self.robot.forward(q))
+        apart = centres[self._hand_left].mean(axis=0) - centres[self._hand_right].mean(axis=0)
+        return _unit(apart) if np.linalg.norm(apart) > 1e-9 else np.array([0.0, 1.0, 0.0])
 
     def dense_path(self, motion: RobotMotion, step: float = DENSE_STEP_RAD) -> RobotMotion:
         """``motion`` with every step larger than ``step`` split into settled sub-frames, at fractional clip times.
@@ -1247,28 +1538,86 @@ class Retargeter:
         among them. The result's ``times`` are clip times and not evenly
         spaced; ``extras["clip_fps"]`` keeps the clip's frame rate.
         """
-        times, q = motion.times, motion.q
+        times = motion.times
+        # The hands apart at the clip's own frames first, where each fix is
+        # small (0.09 rad median on an Awa Odori clip), before the poses
+        # between them are made: those are then settled from frames already
+        # apart, and need only a local touch (below).
+        q, clip_hands = self.keep_hands_apart(motion.q)
         clip = motion.clip_time if motion.clip_time is not None else times
         fps = motion.fps
         if len(q) < 2:
             return replace(motion, clip_time=np.asarray(clip, dtype=np.float64).copy(),
                            extras={**motion.extras, "clip_fps": fps, "crossings": 0, "crossing_depth_m": 0.0})
-        parts_t, parts_q, parts_i = [np.array([0.0])], [q[:1]], [np.array([0])]
-        crossings, deepest = 0, 0.0
-        for i in range(len(q) - 1):
+
+        def bridge(i: int, q: F64) -> tuple[F64, F64, bool, F64] | None:
+            """The poses between clip frames ``i`` and ``i + 1``: fractions, poses, unresolved, the straight line."""
             delta = q[i + 1] - q[i]
             count = int(np.ceil(np.abs(delta).max() / step))
-            if count > 1 and motion.valid[i] and motion.valid[i + 1]:
-                f = np.arange(1, count) / count
-                straight = q[i] + np.outer(f, delta)
-                settled = self.settle_path(straight, end=q[i + 1])
-                path = np.vstack([q[i], settled, q[i + 1]])
-                if np.abs(np.diff(path, axis=0)).max() > 2 * step + 1e-9:
-                    # No smooth way round found: keep the straight line (and
-                    # say so) rather than a jump the timing would crawl through.
+            if count <= 1 or not (motion.valid[i] and motion.valid[i + 1]):
+                return None
+            f = np.arange(1, count) / count
+            straight = q[i] + np.outer(f, delta)
+            settled = self.settle_path(straight, end=q[i + 1])
+            path = np.vstack([q[i], settled, q[i + 1]])
+            jumps = bool(np.abs(np.diff(path, axis=0)).max() > 2 * step + 1e-9)
+            if jumps and self.hand_gap > 0.0:
+                found = self._way_round(q[i], q[i + 1], count, step)
+                if found is not None:
+                    f, settled = found
+                    jumps = False
+            if jumps:
+                # No smooth way round found: keep the straight line (and say
+                # so) rather than a jump the timing would crawl through.
+                settled = straight
+            return f, settled, jumps, straight
+
+        stretches = [bridge(i, q) for i in range(len(q) - 1)]
+        if self.hand_gap > 0.0:
+            # A stretch with no way through: around it (``HAND_GAP_RETRY_S``
+            # either side, faded in and out on a cosine), the arms are opened
+            # the shoulder-first way, wider at a sharp turn, and the stretches
+            # there made again; kept if fewer are left unresolved. Elsewhere the
+            # correction stays the spread-out one (once on the women's Awa
+            # Odori video, where the lifted 3D swaps the hands' places in a
+            # frame: 61 degrees, the right shoulder's yaw 0.6 rad).
+            stuck = [i for i, b in enumerate(stretches) if b is not None and b[2]]
+            if stuck:
+                alt, alt_hands = self.keep_hands_apart(motion.q, shoulders=True)
+                reach = max(1, int(round(HAND_GAP_RETRY_S * fps)))
+                weight = np.zeros(len(q))
+                for i in stuck:
+                    for k in range(max(0, i - 2 * reach), min(len(q), i + 2 * reach + 2)):
+                        far = max(0.0, (i - k) if k <= i else (k - i - 1)) / reach   # 0 at the stretch
+                        fade = 0.5 + 0.5 * np.cos(np.pi * min(far - 1.0, 1.0))           # 1 a reach away, 0 at two
+                        weight[k] = max(weight[k], 1.0 if far <= 1.0 else fade)
+                mixed = q + weight[:, None] * (alt - q)
+                for m in np.flatnonzero((weight > 0) & (weight < 1)):
+                    if self.hand_gap_at(mixed[m]) < self.hand_gap or self.intrusion(mixed[m]) > SETTLE_BUFFER_M:
+                        mixed[m] = self.settle_with_hands(mixed[m])
+                moved = np.abs(mixed - q).max(axis=1) > 1e-9
+                again = {i: bridge(i, mixed) for i in range(len(q) - 1) if moved[i] or moved[i + 1]}
+
+                def unresolved(found: tuple[F64, F64, bool, F64] | None) -> bool:
+                    return found is not None and found[2]
+
+                if sum(map(unresolved, again.values())) < sum(unresolved(stretches[i]) for i in again):
+                    for i, b in again.items():
+                        stretches[i] = b
+                    clip_hands = {**clip_hands, **self._correction_stats(mixed - motion.q),
+                                  "hand_gap_widened_s": [float(times[i] - times[0]) for i in stuck]}
+                    q = mixed
+                del alt_hands
+        parts_t, parts_q, parts_i = [np.array([0.0])], [q[:1]], [np.array([0])]
+        crossings, deepest = 0, 0.0
+        crossed: list[int] = []
+        for i, b in enumerate(stretches):
+            if b is not None:
+                f, settled, jumps, straight = b
+                if jumps:
                     crossings += 1
+                    crossed.append(i)
                     deepest = max(deepest, max(self.intrusion(x, legs=True) for x in straight))
-                    settled = straight
                 parts_t.append(i + f)
                 parts_q.append(settled)
                 parts_i.append(np.where(f < 0.5, i, i + 1))
@@ -1278,6 +1627,20 @@ class Retargeter:
         position = np.concatenate(parts_t)                 # in frames, fractional
         dense_q = np.vstack(parts_q)
         nearest = np.concatenate(parts_i)
+        hands = dict(clip_hands)
+        if self.hand_gap > 0.0 and crossed:
+            # A crossing the hand gap has opened no longer touches: count
+            # only those still in contact, or with the hands still too close.
+            def clear(x: F64) -> bool:
+                touching = self.intrusion(x, legs=True) > CLEARANCE_M + 1e-4
+                return not touching and self.hand_gap_at(x) >= self.hand_gap - 1e-3
+
+            remaining = [i for i in crossed if not all(clear(x) for x in dense_q[(position > i) & (position < i + 1)])]
+            deepest = max((self.intrusion(x, legs=True) for i in remaining
+                           for x in dense_q[(position > i) & (position < i + 1)]), default=0.0)
+            hands["crossings_before_hand_gap"] = crossings
+            crossings = len(remaining)
+            crossed = remaining
         frames = np.arange(len(q))
         new_times = np.interp(position, frames, times)
         yaw = np.unwrap(np.arctan2(motion.root_rotation[:, 1, 0], motion.root_rotation[:, 0, 0]))
@@ -1300,8 +1663,83 @@ class Retargeter:
             targets=None if motion.targets is None else motion.targets[nearest],
             human=None if motion.human is None else motion.human[nearest],
             clip_time=np.interp(position, frames, clip),
-            extras={**motion.extras, "clip_fps": fps, "crossings": crossings, "crossing_depth_m": deepest},
+            extras={**motion.extras, "clip_fps": fps, "crossings": crossings, "crossing_depth_m": deepest,
+                    "crossing_times_s": [float(clip[i]) for i in crossed], **hands},
         )
+
+    def _way_round(self, start: F64, end: F64, count: int, step: float) -> tuple[F64, F64] | None:
+        """Sub-frame positions (0-1) and poses from ``start`` to ``end`` that keep everything apart, or ``None``.
+
+        For a stretch whose path settled forwards jumps: settled backwards from
+        ``end``, and forwards at a quarter of the step, the candidate with the
+        smallest jump is kept if that jump is at most ``CROSSING_JUMP_RAD`` and
+        every pose, and every point half way between two, is out of contact
+        with the hands ``hand_gap`` apart (the timing moves in straight lines
+        between poses). On an Awa Odori clip, 14 of 18 such stretches settled
+        clear but jumped 0.10-0.19 rad, over the plain rule's 0.10.
+        """
+        delta = end - start
+        f = np.arange(1, count) / count
+        fine = np.arange(1, 4 * count) / (4 * count)
+        straight = start + np.outer(fine, delta)
+        candidates = [
+            (f, self.settle_path(start + np.outer(f, delta), end=end)),
+            (f, self.settle_path((start + np.outer(f, delta))[::-1], end=start)[::-1]),
+            (fine, self.settle_path(straight, end=end, rate=step / 4)),
+        ]
+        # Where the hands' bearing to each other turns most of a right angle
+        # in a single frame (the lifted 3D's, three times on an Awa Odori
+        # clip), no push between the two bearings keeps them apart: open them
+        # sideways, wider towards the middle of the stretch, and close again.
+        side = 1.0 if self._hands_between(start)[1] + self._hands_between(end)[1] >= 0.0 else -1.0
+        wide = np.array([
+            self._hands_apart(x, np.array([0.0, side, 0.0]), self.hand_gap + HAND_GAP_WIDE_M * np.sin(np.pi * t))
+            for x, t in zip(straight, fine, strict=True)
+        ])
+        candidates.append((fine, self.settle_path(wide, end=end, rate=step / 4)))
+
+        def jump(path: F64) -> float:
+            return float(np.abs(np.diff(np.vstack([start, path, end]), axis=0)).max())
+
+        def clear(path: F64) -> bool:
+            poses = np.vstack([start, path, end])
+            for x in np.vstack([path, (poses[:-1] + poses[1:]) / 2]):
+                if self.intrusion(x, legs=True) > CLEARANCE_M + 1e-4 or self.hand_gap_at(x) < self.hand_gap - 2e-3:
+                    return False
+            return True
+
+        for positions, path in sorted(candidates, key=lambda c: jump(c[1])):
+            if jump(path) <= CROSSING_JUMP_RAD + 1e-9 and clear(path):
+                return positions, path
+        return None
+
+    def hands_opened(self, q: F64) -> F64 | None:
+        """``q`` with the hands opened ``HAND_GAP_WIDE_M`` past the gap, sideways, if they are closer than that.
+
+        A waypoint for ``robot.stand``'s moves: hands together overhead,
+        lowered straight to standing, pass close by each other on the way down.
+        """
+        if self.hand_gap <= 0.0 or self.hand_gap_at(q) >= self.hand_gap + HAND_GAP_WIDE_M:
+            return None
+        side = 1.0 if self._hands_between(q)[1] >= 0.0 else -1.0
+        opened = self._hands_apart(q, np.array([0.0, side, 0.0]), self.hand_gap + HAND_GAP_WIDE_M)
+        return np.asarray(self.settle(opened))
+
+    def hands_kept_apart(self, q: F64) -> F64:
+        """``keep_hands_apart``'s path alone, ``HAND_GAP_STAND_MARGIN_M`` wider (for ``robot.stand``'s moves).
+
+        A stand move is slowed after its hands are kept apart, which samples
+        it between its poses: with the hands passing by each other, a pose in
+        between can be closer than either (1.8 mm on an Awa Odori clip).
+        """
+        return self.keep_hands_apart(q, gap=self.hand_gap + HAND_GAP_STAND_MARGIN_M)[0]
+
+    def settle_with_hands(self, q: F64) -> F64:
+        """``settle``, and the hands opened to ``hand_gap`` if they are closer (for poses made outside the path)."""
+        q = self.settle(q)
+        if self.hand_gap > 0.0 and self.hand_gap_at(q) < self.hand_gap + HAND_GAP_HEADROOM_M / 2:
+            q = np.clip(q + self._hand_fix(q), self.lower, self.upper)
+        return q
 
     def _step_within_limits(self, lhs: F64, rhs: F64, q: F64) -> F64:
         """The least-squares step, re-solved without the leg joints a limit stops.

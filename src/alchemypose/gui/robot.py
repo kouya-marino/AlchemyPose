@@ -18,13 +18,16 @@ retargeted, against the limit.
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from alchemypose.core.schema import PoseFrame
+from alchemypose.robot.looping import LoopError, LoopWindow, loop
 from alchemypose.robot.retarget import (
     FOOT_LIFT_MAX_M,
+    HAND_GAP_M,
     TARGET_NAMES,
     Retargeter,
     RobotMotion,
@@ -66,6 +69,12 @@ class RobotController(QObject):
         self.hands = "inspire"
         #: How far one foot may lift above the other, metres (``Retargeter.max_lift``).
         self.max_lift = FOOT_LIFT_MAX_M
+        #: The gap kept between the hands, metres (``Retargeter.hand_gap``; 0: none).
+        self.hand_gap = HAND_GAP_M
+        #: How many times the dance is performed (``robot.looping``), and the window it loops through.
+        self.loops = 1
+        self.loop_window: LoopWindow | None = None
+        self.loop_problem = ""
         self._retargeter: Retargeter | None = None
         #: The dance with the poses between its frames made feasible (``Retargeter.dense_path``), timed on demand.
         self._path: RobotMotion | None = None
@@ -120,10 +129,11 @@ class RobotController(QObject):
         self.timeline = None
         generation, stop = self._generation, self._stop
         max_speed, stretch, hands, max_lift = self.max_speed, self.stretch, self.hands, self.max_lift
+        hand_gap, loops = self.hand_gap, self.loops
 
         def run() -> None:
             try:
-                retargeter = Retargeter(robot, hands=hands, max_lift=max_lift)
+                retargeter = Retargeter(robot, hands=hands, max_lift=max_lift, hand_gap=hand_gap)
 
                 def tick(done: int, total: int) -> None:
                     if stop.is_set():
@@ -133,7 +143,7 @@ class RobotController(QObject):
 
                 dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick, to_world=to_world)
                 path = retargeter.dense_path(dance)
-                shown = timed(path, retargeter, max_speed, stretch)
+                shown = timed(path, retargeter, max_speed, stretch, loops)
             except _Superseded:
                 return
             except Exception as exc:  # noqa: BLE001
@@ -143,6 +153,14 @@ class RobotController(QObject):
 
         threading.Thread(target=run, name="alchemypose-retarget", daemon=True).start()
 
+    def set_loops(self, loops: int) -> None:
+        """Perform the dance ``loops`` times; the motion on screen is re-timed at once (no new retarget)."""
+        self.loops = max(1, int(loops))
+        dance, path, retargeter = self.dance, self._path, self._retargeter
+        if dance is None or path is None or retargeter is None or self.robot is None:
+            return
+        self._show(timed(path, retargeter, self.max_speed, self.stretch, self.loops), dance)
+
     def set_timing(self, max_speed: float | None, stretch: str) -> None:
         """Use a new speed limit or way of slowing; the motion on screen is re-timed at once (no new retarget)."""
         self.max_speed = max_speed
@@ -150,7 +168,7 @@ class RobotController(QObject):
         dance, path, retargeter = self.dance, self._path, self._retargeter
         if dance is None or path is None or retargeter is None or self.robot is None:
             return
-        self._show(timed(path, retargeter, self.max_speed, self.stretch), dance)
+        self._show(timed(path, retargeter, self.max_speed, self.stretch, self.loops), dance)
 
     def cancel(self) -> None:
         self._stop.set()
@@ -199,7 +217,7 @@ class RobotController(QObject):
             return
         dance, self._path, max_speed, stretch = retargeted
         if (max_speed, stretch) != (self.max_speed, self.stretch):     # the limit changed while it ran
-            shown = timed(self._path, retargeter, self.max_speed, self.stretch)
+            shown = timed(self._path, retargeter, self.max_speed, self.stretch, self.loops)
         self._retargeter = retargeter
         self._hips = retargeter.rest.hips
         self._show(shown, dance)
@@ -207,6 +225,9 @@ class RobotController(QObject):
     def _show(self, shown: RobotMotion, dance: RobotMotion) -> None:
         assert self.robot is not None
         self.motion, self.dance = shown, dance
+        window = shown.extras.get("loop_window")
+        self.loop_window = window if isinstance(window, LoopWindow) else None
+        self.loop_problem = str(shown.extras.get("loop_problem", ""))
         lead = int(shown.extras.get("stand_lead_frames", 0))  # type: ignore[call-overload]
         tail = int(shown.extras.get("stand_tail_frames", 0))  # type: ignore[call-overload]
         self.padding = Padding(lead, tail)
@@ -221,12 +242,29 @@ class RobotController(QObject):
             self.failed.emit(message)
 
 
-def timed(path: RobotMotion, retargeter: Retargeter, max_speed: float | None, stretch: Stretch) -> RobotMotion:
-    """``path`` (``Retargeter.dense_path``) as the robot would perform it: in its speed limit, standing at both ends."""
+def timed(
+    path: RobotMotion, retargeter: Retargeter, max_speed: float | None, stretch: Stretch, loops: int = 1
+) -> RobotMotion:
+    """``path`` (``Retargeter.dense_path``) as the robot would perform it: in its speed limit, ``loops`` times
+    through its best window (``robot.looping``), standing at both ends.
+
+    The loop window is in ``extras["loop_window"]``; a dance that will not loop
+    is shown once, with the reason in ``extras["loop_problem"]``.
+    """
     limits = np.array([j.velocity for j in retargeter.robot.actuated])
     fitted = fit_speed(path, speed_caps(limits, max_speed), stretch)
-    shown, _ = with_stand(fitted, limits, retargeter.sole_height, max_speed=max_speed, settle=retargeter.settle)
-    return shown
+    problem = ""
+    if loops > 1:
+        try:
+            fitted, _window = loop(fitted, loops, retargeter)
+        except LoopError as exc:
+            problem = str(exc)
+    shown, _ = with_stand(
+        fitted, limits, retargeter.sole_height, max_speed=max_speed, settle=retargeter.settle_with_hands,
+        hands=retargeter.hands_kept_apart if retargeter.hand_gap > 0.0 else None,
+        opening=retargeter.hands_opened if retargeter.hand_gap > 0.0 else None,
+    )
+    return replace(shown, extras={**shown.extras, "loop_problem": problem})
 
 
 class _Superseded(Exception):

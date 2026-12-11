@@ -21,12 +21,12 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 from alchemypose.gui import theme
 from alchemypose.gui.view3d.widget import gl_unavailable_reason
-from alchemypose.robot.retarget import FOOT_LIFT_MAX_M
+from alchemypose.robot.retarget import FOOT_LIFT_MAX_M, HAND_GAP_M
 from alchemypose.robot.timing import DEFAULT_MAX_SPEED
 from alchemypose.robot.urdf import Robot
 
@@ -146,6 +146,10 @@ class RobotView(QWidget):
     timing_changed = Signal(object, str)
     #: The foot-lift limit chosen, metres, once the box has stopped changing.
     lift_changed = Signal(float)
+    #: The hand gap chosen, metres, once the box has stopped changing.
+    hand_gap_changed = Signal(float)
+    #: How many times the dance is performed.
+    loops_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -197,13 +201,35 @@ class RobotView(QWidget):
             "may need 25. Changing it retargets the clip."
         )
         # Retargeting takes tens of seconds: wait until the value has settled.
-        from PySide6.QtCore import QTimer
-
         self._lift_timer = QTimer(self)
         self._lift_timer.setSingleShot(True)
         self._lift_timer.setInterval(800)
         self._lift_timer.timeout.connect(lambda: self.lift_changed.emit(float(self.lift_box.value()) / 100.0))
         self.lift_box.valueChanged.connect(lambda _v: self._lift_timer.start())
+        self.hand_gap_box = QDoubleSpinBox()
+        self.hand_gap_box.setRange(0.0, 9.0)
+        self.hand_gap_box.setSingleStep(0.5)
+        self.hand_gap_box.setDecimals(1)
+        self.hand_gap_box.setSuffix(" cm")
+        self.hand_gap_box.setSpecialValueText("off")
+        self.hand_gap_box.setValue(HAND_GAP_M * 100)
+        self.hand_gap_box.setToolTip(
+            "The gap kept between the two hands, surface to surface: a margin for the robot's tracking\n"
+            "error, so the fingers do not collide. Changing it retargets the clip."
+        )
+        self._gap_timer = QTimer(self)
+        self._gap_timer.setSingleShot(True)
+        self._gap_timer.setInterval(800)
+        self._gap_timer.timeout.connect(lambda: self.hand_gap_changed.emit(float(self.hand_gap_box.value()) / 100.0))
+        self.hand_gap_box.valueChanged.connect(lambda _v: self._gap_timer.start())
+        self.loops_box = QSpinBox()
+        self.loops_box.setRange(1, 50)
+        self.loops_box.setSuffix("×")
+        self.loops_box.setToolTip(
+            "Perform the dance this many times: its best-matching section repeated, blended at the seams,\n"
+            "standing at the start and end once. Every G1 export uses it."
+        )
+        self.loops_box.valueChanged.connect(lambda value: self.loops_changed.emit(int(value)))
         self.speed_box.valueChanged.connect(self._emit_timing)
         self.stretch_box.currentIndexChanged.connect(self._emit_timing)
         self.robot: Robot | None = None
@@ -264,10 +290,11 @@ class RobotView(QWidget):
         bar.addWidget(limit)
         bar.addWidget(self.speed_box)
         bar.addWidget(self.stretch_box)
-        lift = QLabel("Lift")
-        lift.setStyleSheet(f"color: {theme.TEXT_DIM};")
-        bar.addWidget(lift)
-        bar.addWidget(self.lift_box)
+        for caption, box in (("Lift", self.lift_box), ("Hands", self.hand_gap_box), ("Loops", self.loops_box)):
+            label = QLabel(caption)
+            label.setStyleSheet(f"color: {theme.TEXT_DIM};")
+            bar.addWidget(label)
+            bar.addWidget(box)
         self._layout.addLayout(bar)
         self._layout.addWidget(view)
 
