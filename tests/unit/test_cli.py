@@ -736,6 +736,39 @@ def test_retarget_takes_the_foot_lift_limit(_retarget_stubs, tmp_path: Path) -> 
     assert export.load_npz(out).metadata["foot_lift_max_m"] == pytest.approx(0.25)
 
 
+def test_retarget_records_the_hand_gap_and_the_stand_in_both_files(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    import numpy as np
+
+    from alchemypose.robot import export
+
+    urdf = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1" / "g1_29dof_rev_1_0.urdf"
+    out, bm = tmp_path / "dance.npz", tmp_path / "dance_bm.npz"
+    args = ["retarget", str(_retarget_stubs), "--npz", str(out), "--beyondmimic", str(bm), "--training-urdf", str(urdf)]
+    result = runner.invoke(app, [*args, "--hand-gap", "0"])
+    assert result.exit_code == 0, result.output
+    meta = export.load_npz(out).metadata
+    assert meta["hand_gap_m"] == 0.0 and meta["loops"] == 1 and meta["unresolved_crossings"] >= 0
+    with np.load(bm) as data:
+        bm_meta = json.loads(str(data["metadata"]))
+    for key in ("stand_lead_in_s", "stand_lead_out_s", "duration_s", "hand_gap_m", "min_hand_gap_m",
+                "unresolved_crossings", "hand_gap_max_rad_per_joint"):
+        assert key in bm_meta, key
+    assert bm_meta["stand_lead_in_s"] > 0 and bm_meta["stand_lead_out_s"] > 0
+
+
+def test_retarget_refuses_loops_it_cannot_make(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    out = tmp_path / "dance.npz"
+    base = ["retarget", str(_retarget_stubs), "--npz", str(out)]
+    planted = runner.invoke(app, [*base, "--loops", "3", "--root", "planted"])
+    assert planted.exit_code != 0 and "--root fixed" in planted.output
+    short = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--loops", "3"])
+    assert short.exit_code != 0 and "too short to loop" in short.output
+    bad = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--duration", "soon"])
+    assert bad.exit_code != 0 and "duration" in bad.output
+
+
 def test_retarget_analyses_with_the_detector_interval_asked_for(  # type: ignore[no-untyped-def]
     _retarget_stubs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -452,6 +452,19 @@ def retarget(
         15.0, "--max-lift", min=2.0, max=100.0,
         help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
     ),
+    hand_gap: float = typer.Option(
+        3.0, "--hand-gap", min=0.0, max=9.0,
+        help="The gap kept between the two hands, cm, surface to surface: a margin for the robot's tracking "
+        "error, not contact. 0: none.",
+    ),
+    loops: int = typer.Option(
+        1, "--loops", min=1, max=200,
+        help="Perform the dance this many times: its best-matching section repeated, blended at the seams; "
+        "standing at the start and end once.",
+    ),
+    duration: str | None = typer.Option(
+        None, "--duration", help="Loop to about this long instead of --loops: 10min, 3m30s, 90s.",
+    ),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
     stand: bool = typer.Option(
         True, "--stand/--no-stand", help="Start from mjlab's standing pose and return to it (frames marked)."
@@ -502,6 +515,18 @@ def retarget(
         raise _fail("--slow must be a number of at least 1, or auto.") from None
     if not isinstance(slowdown, str) and slowdown < 1.0:
         raise _fail("--slow must be at least 1 (it slows the motion down).")
+    if root == "planted" and (loops > 1 or duration is not None):
+        # Each pass would walk on from where the last ended: the robot would
+        # wander across the floor, loop after loop.
+        raise _fail("--loops and --duration need --root fixed: a planted root would drift with every loop.")
+    duration_s: float | None = None
+    if duration is not None:
+        from alchemypose.robot.looping import parse_duration
+
+        try:
+            duration_s = parse_duration(duration)
+        except ValueError as exc:
+            raise _fail(str(exc)) from None
     if npz_out is None and csv_out is None and bm_out is None:
         raise _fail("nothing to write: give --npz, --csv and/or --beyondmimic.")
     if bm_out is not None and training_urdf is None:
@@ -562,12 +587,12 @@ def retarget(
             frames, to_world = smooth_frames(result.frames, fps), None
         robot_dir = assets.ensure_g1()
         robot = load_urdf(robot_dir / assets.URDF)
-        retargeter = Retargeter(robot, hands=hands, max_lift=max_lift / 100.0)
+        retargeter = Retargeter(robot, hands=hands, max_lift=max_lift / 100.0, hand_gap=hand_gap / 100.0)
         motion = retargeter.retarget(frames, track_id=0 if smplx_input else track, to_world=to_world)
         reference = export.build_reference(
             motion, retargeter, root=root, slowdown=slowdown, budget=budget,  # type: ignore[arg-type]
             max_speed=max_speed if max_speed > 0 else None, stretch=stretch,  # type: ignore[arg-type]
-            source=str(path), stand=stand,
+            source=str(path), stand=stand, loops=loops, duration_s=duration_s,
         )
     except (AlchemyPoseError, ValueError) as exc:
         raise _fail(str(exc)) from exc
@@ -583,6 +608,22 @@ def retarget(
         + (f" · stands {meta['stand_lead_in_s']:.1f} s in, {meta['stand_lead_out_s']:.1f} s out" if stand else ""),
         err=True,
     )
+    if meta.get("loop_window_s"):
+        from alchemypose.robot.looping import LoopWindow
+
+        start, end = meta["loop_window_s"]
+        window = LoopWindow(int(round(start * reference.fps)), int(round(end * reference.fps)),
+                            float(meta["loop_match_rad"]), reference.fps)
+        typer.echo(window.describe(int(meta["loops"]), float(meta["duration_s"]),
+                                   float(meta["stand_lead_in_s"]), float(meta["stand_lead_out_s"])), err=True)
+    if meta.get("hand_gap_m"):
+        typer.echo(f"hands at least {meta['min_hand_gap_m'] * 100:.1f} cm apart (gap {meta['hand_gap_m'] * 100:g} cm; "
+                   f"{meta['hand_gap_frames_fixed']} clip frames moved, at most {meta['hand_gap_max_rad']:.2f} rad)",
+                   err=True)
+    if meta.get("unresolved_crossings"):
+        times = ", ".join(f"{t:.2f} s" for t in meta.get("unresolved_crossing_times_s", []))
+        typer.echo(f"WARNING: {meta['unresolved_crossings']} moment(s) where the robot's parts still pass through "
+                   f"each other (up to {meta['unresolved_crossing_depth_m'] * 100:.1f} cm), at clip {times}", err=True)
     if npz_out is not None:
         export.save_npz(reference, npz_out)
         typer.echo(f"Wrote {npz_out}")
@@ -625,6 +666,11 @@ def retarget_batch(
     max_lift: float = typer.Option(
         15.0, "--max-lift", min=2.0, max=100.0,
         help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
+    ),
+    hand_gap: float = typer.Option(
+        3.0, "--hand-gap", min=0.0, max=9.0,
+        help="The gap kept between the two hands, cm, surface to surface: a margin for the robot's tracking "
+        "error, not contact. 0: none.",
     ),
     budget: float = typer.Option(0.5, min=0.05, max=1.0, help="Share of each motor's rated speed a motion may use."),
     stand: bool = typer.Option(
@@ -702,7 +748,8 @@ def retarget_batch(
     except AlchemyPoseError as exc:
         raise _fail(str(exc)) from exc
     options = batch.Options(
-        track=track, root=root, hands=hands, max_lift=max_lift / 100.0, max_speed=max_speed, stretch=stretch,  # type: ignore[arg-type]
+        track=track, root=root, hands=hands, max_lift=max_lift / 100.0, hand_gap=hand_gap / 100.0,  # type: ignore[arg-type]
+        max_speed=max_speed, stretch=stretch,  # type: ignore[arg-type]
         budget=budget, stand=stand,
     )
     workers = jobs or batch.default_jobs(len(clips), os.cpu_count())

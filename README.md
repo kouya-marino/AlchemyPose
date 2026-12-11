@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v4.8.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v5.0.0-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **4.8.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **5.0.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `4.8.0`, and the subcommands further down do the same
+`alchemypose --version` prints `5.0.0`, and the subcommands further down do the same
 work with no window at all.
 
 Long jobs — a clip's analysis, the G1's retarget, loading the G1 or a fitted body — show
@@ -341,6 +341,12 @@ five times the 3.0 rad/s limit, so the robot's version runs 26.6 s. Where the da
 foot is planted, the G1's sole is level to a median 0.1°, and no sole on the floor tilts
 past 5°.
 
+*Changed in 5.0.0:* the hands are kept 3 cm apart, surface to surface (`--hand-gap CM`,
+or *Hands* in the G1 panel; 0 for none) — a margin for a real robot's tracking error,
+so that the Inspire fingers do not collide, where the arms were kept only off each other's
+contact line. Only frames whose hands come within 10 cm change, faded in and out, the
+shoulders doing most of it; see [Hands apart, and loops](#hands-apart-and-loops).
+
 *Changed in 4.8.0:* the feet rule (10° for every sole until now) is 5° for a sole on the
 floor and none for a raised one, and the lift limit is a setting. On the women's Awa
 Odori clip the old rule held the kicking foot at its limit in 58% of frames and the foot
@@ -477,6 +483,40 @@ standing pose, which is where a policy trained in mjlab starts: the half-second 
 and the move are added before the first frame and after the last, and marked `True` in
 `standing` so a trainer can drop them. The clip's own frames are unchanged. Leave them
 out with `--no-stand`.
+
+<a id="hands-apart-and-loops"></a>**Hands apart, and loops.** The hands are kept at least `--hand-gap` (3 cm) apart,
+surface to surface, in every exported frame — the clip's, those between them, the moves
+to and from standing, the loops' seams. That gap is a margin for the robot, which tracks
+a motion to within a few centimetres: trained on hands that touch, a policy puts a real
+G1's Inspire fingers into each other. Each clip frame closer than the gap gets the least
+arm change that opens it, shoulder roll and yaw first, shared between both arms,
+smoothed over time and faded in from 10 cm apart; a frame whose hands were further apart
+than that is exactly as it was. On the women's Awa Odori video (default settings) the
+hands come no closer than 3.1 cm, and 9.4 cm by the points 10-20 cm along each hand
+(2.1 cm before), with no crossing left (21 in 4.8.0, where the arms passed through each
+other); 861 of 1032 frames moved, the median 0.045 rad,
+the most 0.72 rad (a right shoulder, around 29.4 s, where the lifted 3D swaps the hands'
+places in one frame). It costs time: the arms now go round each other where they used
+to pass through, so the dance is slowed more — 3.84× instead of 2.25×. Where the hands still cannot be kept apart
+(two of the other tutorial clips: "Catch Catch", "This & That"), the command says so with
+the clip times, as does the status bar, and the metadata records them.
+
+`--loops 3` performs the dance three times: a window of it whose end matches its start
+best (in pose and velocity, at least 30% of the dance) is repeated, cross-faded over
+half a second at each seam, standing once at each end. `--duration 10min` picks the
+number of loops that comes closest. Both print the result:
+
+```console
+$ alchemypose retarget awa-odori-women.mp4 --loops 3 --beyondmimic women_x3_bm.npz
+...
+loop 3x: 83.4 s window, total 5 min 37 s incl. 2.5 s stand-in, 2.6 s stand-out
+```
+
+On that clip the looped file is exactly the dance plus two windows long, and no joint
+steps further at a seam (0.032 rad) than it does in the dance itself (0.125). *Loops* in
+the G1 panel does the same, and the window plays it. The metadata has `hand_gap_m`,
+`min_hand_gap_m`, `hand_gap_frames_fixed`, `hand_gap_max_rad` and the same per joint,
+`loops`, `loop_window_s`, `loop_match_rad` and `duration_s`.
 
 **Slower, to fit the robot.** `--slow auto` (the default) slows the motion as in the
 window: no joint faster than `--max-speed` (default 3.0 rad/s; 0 for the motors'
@@ -898,16 +938,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 834 tests. On a machine with the weights cached they
+At the time of writing that is 850 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-832 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+848 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 816 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 832 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

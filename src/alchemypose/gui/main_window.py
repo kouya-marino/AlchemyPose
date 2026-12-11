@@ -357,6 +357,8 @@ class MainWindow(QMainWindow):
         self.robot.motion_ready.connect(self._on_robot_motion)
         self.robot_view.timing_changed.connect(self.robot.set_timing)
         self.robot_view.lift_changed.connect(self._on_lift_changed)
+        self.robot_view.hand_gap_changed.connect(self._on_hand_gap_changed)
+        self.robot_view.loops_changed.connect(self._on_loops_changed)
         self.robot.failed.connect(self._on_robot_failed)
         self.transport.speed_changed.connect(self.video.set_speed)
         QShortcut(QKeySequence("Space"), self, self._toggle_play)
@@ -614,6 +616,20 @@ class MainWindow(QMainWindow):
         self.set_status(f"Foot lift limit {metres * 100:.0f} cm: retargeting ...")
         self._retarget_current()
 
+    def _on_hand_gap_changed(self, metres: float) -> None:
+        """A new hand gap: the motion is retargeted with it (the gap is kept on the path between frames)."""
+        if abs(metres - self.robot.hand_gap) < 1e-9:
+            return
+        self.robot.hand_gap = metres
+        gap = f"Hand gap {metres * 100:.1f} cm" if metres else "Hand gap off"
+        self.set_status(f"{gap}: retargeting ...")
+        self._retarget_current()
+
+    def _on_loops_changed(self, loops: int) -> None:
+        """Perform the dance ``loops`` times: the shown motion is re-timed, and the video plays along."""
+        self.robot.set_loops(loops)
+        self._apply_robot_padding()
+
     def _on_robot_progress(self, done: int, total: int) -> None:
         self.progress.update("Retargeting to the G1", done, total)
 
@@ -642,7 +658,19 @@ class MainWindow(QMainWindow):
             )
         else:
             pace = f"within {limit} as danced"
-        self.set_status(f"G1 · {len(motion.q)} frames · median miss {error_cm:.1f} cm · {pace}")
+        extra = ""
+        window, shown_now = self.robot.loop_window, self.robot.motion
+        if window is not None and shown_now is not None:
+            lead, tail = self.robot.padding.lead, self.robot.padding.tail
+            extra = " · " + window.describe(self.robot.loops, len(shown_now.q) / shown_now.fps,
+                                            lead / shown_now.fps, tail / shown_now.fps)
+        elif self.robot.loop_problem:
+            extra = f" · not looped: {self.robot.loop_problem}"
+        path = self.robot._path
+        times = list(path.extras.get("crossing_times_s", [])) if path is not None else []  # type: ignore[call-overload]
+        if times:
+            extra += f" · WARNING: parts still pass through each other at {', '.join(f'{t:.1f} s' for t in times[:6])}"
+        self.set_status(f"G1 · {len(motion.q)} frames · median miss {error_cm:.1f} cm · {pace}{extra}")
         self._apply_robot_padding()
         self._pose_robot(self.video.index if self.video.is_open else 0)
 
@@ -918,12 +946,12 @@ class MainWindow(QMainWindow):
         if self.body.source is not None and self.body_follow_action.isChecked():
             source = str(self.body.source.path)          # the G1 on screen follows the fitted body
         max_speed, stretch, hands = self.robot.max_speed, self.robot.stretch, self.robot.hands
-        max_lift = self.robot.max_lift
+        max_lift, hand_gap, loops = self.robot.max_lift, self.robot.hand_gap, self.robot.loops
 
         def write(path: Path) -> None:
             reference = export.build_reference(
-                motion, Retargeter(robot, hands=hands, max_lift=max_lift), root="fixed", slowdown="auto",
-                max_speed=max_speed, stretch=stretch, source=source,
+                motion, Retargeter(robot, hands=hands, max_lift=max_lift, hand_gap=hand_gap), root="fixed",
+                slowdown="auto", max_speed=max_speed, stretch=stretch, source=source, loops=loops,
             )
             if suffix == "g1.npz":
                 export.save_npz(reference, path)

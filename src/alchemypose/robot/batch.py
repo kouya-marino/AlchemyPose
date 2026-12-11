@@ -42,6 +42,7 @@ class Options:
     root: Literal["fixed", "planted"] = "fixed"
     hands: str = "inspire"
     max_lift: float = 0.15
+    hand_gap: float = 0.03
     slowdown: float | Literal["auto"] = "auto"
     max_speed: float = 3.0               # 0: the motors' budget alone
     stretch: Literal["local", "even"] = "local"
@@ -55,7 +56,8 @@ def retarget_clip(result: PoseResult, fps: float, urdf: Path, out: Path, source:
     A module-level function taking only picklable arguments, so a worker
     process can run it.
     """
-    retargeter = Retargeter(load_urdf(urdf), hands=options.hands, max_lift=options.max_lift)
+    retargeter = Retargeter(load_urdf(urdf), hands=options.hands, max_lift=options.max_lift,
+                            hand_gap=options.hand_gap)
     motion = retargeter.retarget(smooth_frames(result.frames, fps), track_id=options.track)
     reference = export.build_reference(
         motion, retargeter, root=options.root, slowdown=options.slowdown, budget=options.budget,

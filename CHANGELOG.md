@@ -9,6 +9,75 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.0.0] — 2026-12-10
+
+The hands kept apart for a real robot, and a dance performed as many times as wanted.
+
+### Added
+
+- **A hand gap** (`Retargeter(hand_gap=…)`, `retarget` and `retarget-batch --hand-gap CM`,
+  default 3; *Hands* in the G1 panel; 0 turns it off). The least distance kept between
+  the two hands, surface to surface (`HAND_SPHERES`: the Inspire fingers to 26 cm): a
+  margin for the robot's tracking error so that its fingers do not collide, not the
+  1.5 cm contact line (`CLEARANCE_M`), which still keeps the arms off the body.
+  `keep_hands_apart` gives each clip frame closer than the gap the least arm change that
+  opens it — shoulder roll and yaw first, the elbow and shoulder pitch at twice their
+  cost, the wrist least (`HAND_GAP_COSTS`), on both arms — smoothed over time and faded
+  in from 10 cm (`HAND_GAP_NEAR_M`), so a frame whose hands were further apart is
+  exactly as it was. No constant offset. The poses between clip frames keep it too
+  (`settle_path`), as do the moves to and from standing (opened sideways first when a
+  clip begins or ends with the hands together) and any pose the slowing makes between
+  two others. Where no way from one clip frame to the next can be found (once, on the
+  women's Awa Odori video, where the lifted 3D swaps the hands' places in a frame), the
+  arms around it, over half a second, are opened shoulder-first and wider, and that
+  stretch made again. What cannot be fixed is said loudly: a WARNING in the CLI and the
+  status bar, with the clip times.
+- **Loops** (`robot/looping.py`; `retarget --loops N` or `--duration 10min`, *Loops* in
+  the G1 panel). The window `[A, B)` of the slowed dance whose end best matches its
+  start — `max |q_B - q_A| + 3 · max |dq_B - dq_A|` over the joints, plus the heading's
+  turn, at least 30% of the dance — is repeated with a 0.5 s cosine cross-fade at each
+  seam; nothing is cut, so the length is exactly the dance plus `N - 1` windows.
+  Standing is added once, at each end, after. A window whose seam steps a joint further
+  than the dance itself does, or brings the hands closer than the gap or anything into
+  contact, gives way to the next. `--duration` picks the number of loops that comes
+  closest. The CLI and the G1 panel say, e.g., `loop 3x: 83.4 s window, total 5 min 37 s
+  incl. 2.5 s stand-in, 2.6 s stand-out`; the window plays the looped performance (the
+  video jumps back at each seam, "loop seam" in the transport). `--root planted` is
+  refused with loops.
+- **Export metadata** (`.g1.npz` and BeyondMimic `.bm.npz`): `hand_gap_m`,
+  `min_hand_gap_m` (achieved, surface to surface), `hand_gap_frames_fixed`,
+  `hand_gap_max_rad`, `hand_gap_max_rad_per_joint`, `hand_gap_max_joint`,
+  `hand_gap_max_time_s`, `hand_gap_max_span_s` (when the largest correction fades in
+  and out), `hand_gap_widened_s`, `crossings_before_hand_gap`,
+  `unresolved_crossing_times_s`; `loops`, `loop_window_s`, `loop_match_rad`,
+  `duration_s`. The `.bm.npz` carries `stand_lead_in_s` and `stand_lead_out_s` again.
+
+### Changed
+
+- **On the women's Awa Odori video** (default settings): the hands come no closer than
+  3.09 cm (spheres) and 9.4 cm by the points 10-20 cm along each `wrist_yaw_link`
+  (2.1 cm in 4.7.0's export), with no unresolved crossing (21 in 4.8.0, up to 6 cm
+  deep) and no part touching by the Inspire meshes; 861 clip frames moved, the median
+  0.045 rad, nine in ten under 0.16, the most 0.72 rad (the right shoulder's yaw around 29.4 s, where the lifted
+  3D swaps the hands). Frames whose hands were more than 10 cm apart are unchanged.
+  On her fitted SMPL-X body: 3.0 cm, 10.3 cm, none unresolved (2 in 4.8.0), the median
+  0.044 rad, at most 0.33 rad (0.81 rad on one shoulder's roll in a first version).
+- **It costs speed:** keeping the hands apart moves the arms, and where 4.8.0 let them
+  pass through each other they now go round, which takes time (for a third of a second
+  at 28.3 s of the women's video, 60× slower than the clip) — the women's video 2.25× → 3.84×, her SMPL-X body 1.61× → 1.89×, the
+  reference clip 2.71× → 4.27×, the men's SMPL-X body 1.37× → 1.60×.
+- `--hand-gap 0` exports exactly what 4.8.0 did (every array of the `.g1.npz` and the
+  CSV, checked on the women's SMPL-X body).
+
+### Known limits
+
+- Two other tutorial clips keep crossings the gap cannot resolve, reported as above:
+  "Catch Catch" 16, "This & That" 4 (both lifted 3D with hands passing through each
+  other between frames).
+- The arm spheres are coarser than the meshes: on the reference clip the left upper arm
+  touches the torso mesh by up to 8 mm for a moment (5.9-6.0 s) the spheres see as
+  clear; without the gap it was 31 mm.
+
 ## [4.8.0] — 2026-12-10
 
 The feet as a dance needs them: a sole on the floor held level, a raised foot free.

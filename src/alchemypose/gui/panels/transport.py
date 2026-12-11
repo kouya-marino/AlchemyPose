@@ -185,7 +185,10 @@ class TransportBar(QWidget):
             span = max(1, int(round(self._fps / 6)))
             a, b = max(self._lead, index - span), min(end - self._tail, index + span)
             pace = (int(self._map[b]) - int(self._map[a])) / max(1, b - a)
-            where = f"clip at {pace:.2g}×" if pace < 0.95 else "clip at 1×"
+            if pace < 0:                       # a loop's seam: the clip runs on from an earlier moment
+                where = "loop seam"
+            else:
+                where = f"clip at {pace:.2g}×" if pace < 0.95 else "clip at 1×"
         self.time_label.setText(
             f"{format_time(frame / self._fps)}  ·  G1 {format_time(index / self._fps)} / "
             f"{format_time(end / self._fps)}  ·  {where}"
