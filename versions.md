@@ -19,6 +19,13 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.0.0 — hands apart, and loops · 5.0.0 · 2026-12-10
+
+The hands are kept 3 cm apart (a setting) in everything exported — a margin for a real
+robot's fingers, not a contact line — changing only the frames where they come close,
+and saying so loudly where they cannot be; and a dance can be performed any number of
+times, or for a set time, through its best-matching window, standing once at each end.
+
 ### v4.8.0 — feet as a dance needs them · 4.8.0 · 2026-12-10
 
 A sole on the floor is held within 5° of level and a raised foot follows the dancer;
