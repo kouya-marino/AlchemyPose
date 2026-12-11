@@ -734,6 +734,10 @@ def test_retarget_takes_the_foot_lift_limit(_retarget_stubs, tmp_path: Path) -> 
     result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(out), "--max-lift", "25"])
     assert result.exit_code == 0, result.output
     assert export.load_npz(out).metadata["foot_lift_max_m"] == pytest.approx(0.25)
+    floor = tmp_path / "floor.npz"
+    result = runner.invoke(app, ["retarget", str(_retarget_stubs), "--npz", str(floor), "--max-lift", "0"])
+    assert result.exit_code == 0, result.output
+    assert export.load_npz(floor).metadata["foot_lift_max_m"] == 0.0, "0: both soles on the floor"
 
 
 def test_retarget_records_the_hand_gap_and_the_stand_in_both_files(_retarget_stubs, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]

@@ -263,6 +263,7 @@ def timed(
         fitted, limits, retargeter.sole_height, max_speed=max_speed, settle=retargeter.settle_with_hands,
         hands=retargeter.hands_kept_apart if retargeter.hand_gap > 0.0 else None,
         opening=retargeter.hands_opened if retargeter.hand_gap > 0.0 else None,
+        close=retargeter.hands_too_close if retargeter.hand_gap > 0.0 else None,
     )
     return replace(shown, extras={**shown.extras, "loop_problem": problem})
 

@@ -328,6 +328,15 @@ FOOT_RAISED_FREE_M = 0.08
 #: The default for ``Retargeter.max_lift``, and how far below it the push starts.
 FOOT_LIFT_MAX_M = 0.15
 FOOT_LIFT_PUSH_GAP_M = 0.01
+#: ``max_lift`` 0 keeps both soles on the floor: level within this, since a
+#: solve cannot hold two heights exactly equal. Below ``FOOT_LIFT_PUSH_GAP_M``
+#: the push starts at once, whenever one foot is higher at all.
+FOOT_LEVEL_M = 0.002
+#: Below the last of these, a leg that must swing round the other between two
+#: clip frames, with no way round on the floor, may lift its foot by the first
+#: of them that finds one, for that stretch alone (``dense_path``). On an Awa
+#: Odori clip held to 0 cm, the right leg stepped round the left lifting 4 mm.
+FOOT_LIFT_SLACK_M = (0.005, 0.01, 0.02)
 #: A sole's tilt counts in the solve as the movement of a point this far from
 #: the ankle, so that its weight compares with the arms' keep-out in metres.
 FOOT_LEVER_M = 0.1
@@ -388,6 +397,11 @@ HAND_GAP_COSTS_SHOULDERS = {
 }
 HAND_GAP_WIDE_SHOULDERS_M = 0.07
 HAND_GAP_RETRY_S = 0.25
+#: Where that leaves a stretch stuck, these windows are tried for it alone, in
+#: order: a narrower one keeps the shoulder-first arms off frames nearby that
+#: they themselves get stuck on (reference clip at a 0 cm lift limit: 0.25 s
+#: freed 5.67 s and stuck 5.37 s; 0.15 s freed it alone).
+HAND_GAP_RETRY_MORE_S = (0.15, 0.1, 0.05, 0.4)
 HAND_GAP_SETTLE_ALL = True
 #: Two frames whose hands' bearings to each other differ by more than this,
 #: degrees, are held ``HAND_GAP_WIDE_M`` further apart (``keep_hands_apart``).
@@ -659,14 +673,16 @@ class Retargeter:
         max_lift: float = FOOT_LIFT_MAX_M,
         hand_gap: float = HAND_GAP_M,
     ) -> None:
-        if not 0.02 < max_lift <= 1.0:
-            raise ValueError(f"max_lift must be between 0.02 and 1 m, not {max_lift}")
+        if not 0.0 <= max_lift <= 1.0:
+            raise ValueError(f"max_lift must be between 0 and 1 m, not {max_lift}")
         if not 0.0 <= hand_gap < HAND_GAP_NEAR_M:
             raise ValueError(f"hand_gap must be from 0 to {HAND_GAP_NEAR_M} m, not {hand_gap}")
         #: The gap kept between the hands, metres; 0 for none (``keep_hands_apart``).
         self.hand_gap = hand_gap
-        #: How far one foot may lift above the other, metres (``--max-lift``).
+        #: How far one foot may lift above the other, metres (``--max-lift``); 0 keeps both on the floor.
         self.max_lift = max_lift
+        #: A lift allowed for the moment over ``max_lift`` (``FOOT_LIFT_SLACK_M``).
+        self._lift_slack = 0.0
         self.robot = robot
         self.trajectory_sigma = trajectory_sigma
         self.iterations = iterations
@@ -1177,10 +1193,12 @@ class Retargeter:
                 axis = _unit(_cross(normal, up))
                 out.append((side, axis, FOOT_LEVER_M * (tilt - push), FOOT_LEVER_M * (tilt - allowance)))
         rise = float(lowest["left"][2] - lowest["right"][2])
-        if abs(rise) > self.max_lift - FOOT_LIFT_PUSH_GAP_M:
+        limit = max(self.max_lift, FOOT_LEVEL_M, self._lift_slack)
+        push = max(limit - FOOT_LIFT_PUSH_GAP_M, 0.0)
+        if abs(rise) > push:
             high, low = ("left", "right") if rise > 0 else ("right", "left")
             out.append(("lift", np.concatenate([lowest[high], lowest[low], [float(high == "left")]]),
-                        abs(rise) - (self.max_lift - FOOT_LIFT_PUSH_GAP_M), abs(rise) - self.max_lift))
+                        abs(rise) - push, abs(rise) - limit))
         return out
 
     def _keep_out_rows(
@@ -1550,8 +1568,11 @@ class Retargeter:
             return replace(motion, clip_time=np.asarray(clip, dtype=np.float64).copy(),
                            extras={**motion.extras, "clip_fps": fps, "crossings": 0, "crossing_depth_m": 0.0})
 
+        slacked: dict[int, float] = {}                    # stretch: the lift it was allowed
+
         def bridge(i: int, q: F64) -> tuple[F64, F64, bool, F64] | None:
             """The poses between clip frames ``i`` and ``i + 1``: fractions, poses, unresolved, the straight line."""
+            slacked.pop(i, None)
             delta = q[i + 1] - q[i]
             count = int(np.ceil(np.abs(delta).max() / step))
             if count <= 1 or not (motion.valid[i] and motion.valid[i + 1]):
@@ -1563,6 +1584,16 @@ class Retargeter:
             jumps = bool(np.abs(np.diff(path, axis=0)).max() > 2 * step + 1e-9)
             if jumps and self.hand_gap > 0.0:
                 found = self._way_round(q[i], q[i + 1], count, step)
+                for slack in (s for s in FOOT_LIFT_SLACK_M if s > self.max_lift):
+                    if found is not None or self.max_lift >= FOOT_LIFT_SLACK_M[-1]:
+                        break
+                    self._lift_slack = slack
+                    try:
+                        found = self._way_round(q[i], q[i + 1], count, step)
+                    finally:
+                        self._lift_slack = 0.0
+                    if found is not None:
+                        slacked[i] = slack
                 if found is not None:
                     f, settled = found
                     jumps = False
@@ -1577,37 +1608,53 @@ class Retargeter:
             # A stretch with no way through: around it (``HAND_GAP_RETRY_S``
             # either side, faded in and out on a cosine), the arms are opened
             # the shoulder-first way, wider at a sharp turn, and the stretches
-            # there made again; kept if fewer are left unresolved. Elsewhere the
+            # there made again; kept if fewer are left unresolved. A stretch
+            # still stuck then tries ``HAND_GAP_RETRY_MORE_S`` alone. Elsewhere the
             # correction stays the spread-out one (once on the women's Awa
             # Odori video, where the lifted 3D swaps the hands' places in a
             # frame: 61 degrees, the right shoulder's yaw 0.6 rad).
-            stuck = [i for i, b in enumerate(stretches) if b is not None and b[2]]
+            def unresolved(found: tuple[F64, F64, bool, F64] | None) -> bool:
+                return found is not None and found[2]
+
+            stuck = [i for i, b in enumerate(stretches) if unresolved(b)]
             if stuck:
-                alt, alt_hands = self.keep_hands_apart(motion.q, shoulders=True)
-                reach = max(1, int(round(HAND_GAP_RETRY_S * fps)))
-                weight = np.zeros(len(q))
-                for i in stuck:
-                    for k in range(max(0, i - 2 * reach), min(len(q), i + 2 * reach + 2)):
-                        far = max(0.0, (i - k) if k <= i else (k - i - 1)) / reach   # 0 at the stretch
-                        fade = 0.5 + 0.5 * np.cos(np.pi * min(far - 1.0, 1.0))           # 1 a reach away, 0 at two
-                        weight[k] = max(weight[k], 1.0 if far <= 1.0 else fade)
-                mixed = q + weight[:, None] * (alt - q)
-                for m in np.flatnonzero((weight > 0) & (weight < 1)):
-                    if self.hand_gap_at(mixed[m]) < self.hand_gap or self.intrusion(mixed[m]) > SETTLE_BUFFER_M:
-                        mixed[m] = self.settle_with_hands(mixed[m])
-                moved = np.abs(mixed - q).max(axis=1) > 1e-9
-                again = {i: bridge(i, mixed) for i in range(len(q) - 1) if moved[i] or moved[i + 1]}
+                alt, _alt_hands = self.keep_hands_apart(motion.q, shoulders=True)
 
-                def unresolved(found: tuple[F64, F64, bool, F64] | None) -> bool:
-                    return found is not None and found[2]
-
-                if sum(map(unresolved, again.values())) < sum(unresolved(stretches[i]) for i in again):
+                def attempt(around: list[int], seconds: float) -> bool:
+                    """Blend ``alt`` in around ``around``; keep it (``q``, ``stretches``) if fewer are left stuck."""
+                    nonlocal q
+                    reach = max(1, int(round(seconds * fps)))
+                    weight = np.zeros(len(q))
+                    for i in around:
+                        for k in range(max(0, i - 2 * reach), min(len(q), i + 2 * reach + 2)):
+                            far = max(0.0, (i - k) if k <= i else (k - i - 1)) / reach   # 0 at the stretch
+                            fade = 0.5 + 0.5 * np.cos(np.pi * min(far - 1.0, 1.0))       # 1 a reach away, 0 at two
+                            weight[k] = max(weight[k], 1.0 if far <= 1.0 else fade)
+                    mixed = q + weight[:, None] * (alt - q)
+                    for m in np.flatnonzero((weight > 0) & (weight < 1)):
+                        if self.hand_gap_at(mixed[m]) < self.hand_gap or self.intrusion(mixed[m]) > SETTLE_BUFFER_M:
+                            mixed[m] = self.settle_with_hands(mixed[m])
+                    moved = np.abs(mixed - q).max(axis=1) > 1e-9
+                    again = {i: bridge(i, mixed) for i in range(len(q) - 1) if moved[i] or moved[i + 1]}
+                    if sum(map(unresolved, again.values())) >= sum(unresolved(stretches[i]) for i in again):
+                        return False
                     for i, b in again.items():
                         stretches[i] = b
-                    clip_hands = {**clip_hands, **self._correction_stats(mixed - motion.q),
-                                  "hand_gap_widened_s": [float(times[i] - times[0]) for i in stuck]}
                     q = mixed
-                del alt_hands
+                    return True
+
+                widened = []
+                if attempt(stuck, HAND_GAP_RETRY_S):
+                    widened = list(stuck)
+                for i in stuck:
+                    if unresolved(stretches[i]):
+                        for seconds in HAND_GAP_RETRY_MORE_S:
+                            if attempt([i], seconds):
+                                widened.append(i)
+                                break
+                if widened:
+                    clip_hands = {**clip_hands, **self._correction_stats(q - motion.q),
+                                  "hand_gap_widened_s": [float(times[i] - times[0]) for i in sorted(set(widened))]}
         parts_t, parts_q, parts_i = [np.array([0.0])], [q[:1]], [np.array([0])]
         crossings, deepest = 0, 0.0
         crossed: list[int] = []
@@ -1664,7 +1711,9 @@ class Retargeter:
             human=None if motion.human is None else motion.human[nearest],
             clip_time=np.interp(position, frames, clip),
             extras={**motion.extras, "clip_fps": fps, "crossings": crossings, "crossing_depth_m": deepest,
-                    "crossing_times_s": [float(clip[i]) for i in crossed], **hands},
+                    "crossing_times_s": [float(clip[i]) for i in crossed], **hands,
+                    "foot_lift_slack_s": [float(clip[i]) for i in sorted(slacked)],
+                    "foot_lift_slack_m": max(slacked.values(), default=0.0)},
         )
 
     def _way_round(self, start: F64, end: F64, count: int, step: float) -> tuple[F64, F64] | None:
@@ -1733,6 +1782,10 @@ class Retargeter:
         between can be closer than either (1.8 mm on an Awa Odori clip).
         """
         return self.keep_hands_apart(q, gap=self.hand_gap + HAND_GAP_STAND_MARGIN_M)[0]
+
+    def hands_too_close(self, q: F64) -> bool:
+        """Whether ``q``'s hands are closer than ``hand_gap`` (never, with the gap off)."""
+        return self.hand_gap > 0.0 and self.hand_gap_at(q) < self.hand_gap
 
     def settle_with_hands(self, q: F64) -> F64:
         """``settle``, and the hands opened to ``hand_gap`` if they are closer (for poses made outside the path)."""

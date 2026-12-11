@@ -191,14 +191,14 @@ class RobotView(QWidget):
             "keeps its rhythm, runs longer)"
         )
         self.lift_box = QDoubleSpinBox()
-        self.lift_box.setRange(5.0, 50.0)
+        self.lift_box.setRange(0.0, 50.0)
         self.lift_box.setSingleStep(1.0)
         self.lift_box.setDecimals(0)
         self.lift_box.setSuffix(" cm")
         self.lift_box.setValue(FOOT_LIFT_MAX_M * 100)
         self.lift_box.setToolTip(
             "How far one foot may lift above the other. 15 cm keeps a real G1 steady; a dance with kicks\n"
-            "may need 25. Changing it retargets the clip."
+            "may need 25; 0 keeps both soles on the floor (steps become slides). Changing it retargets the clip."
         )
         # Retargeting takes tens of seconds: wait until the value has settled.
         self._lift_timer = QTimer(self)
