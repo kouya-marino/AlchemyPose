@@ -852,4 +852,29 @@ def test_the_lift_limit_is_a_setting() -> None:
     assert higher.max_lift == 0.30
     assert higher.feet(higher.settle(q))[2] > rt.FOOT_LIFT_MAX_M + 0.05, "a 30 cm limit leaves a 25 cm lift"
     with pytest.raises(ValueError, match="max_lift"):
-        Retargeter(G1, max_lift=0.0)
+        Retargeter(G1, max_lift=-0.01)
+
+
+@pytest.mark.parametrize("raised", [0.3, 1.6])
+def test_a_lift_limit_of_zero_keeps_both_soles_on_the_floor(raised: float) -> None:
+    """0: a raised foot is brought level with the other, within ``FOOT_LEVEL_M``, its sole still flat."""
+    q = np.zeros(29)
+    q[G1.index("left_hip_pitch_joint")], q[G1.index("left_knee_joint")] = -raised, raised
+    flat = Retargeter(G1, max_lift=0.0)
+    assert flat.feet(q)[2] > 0.01
+    left, right, rise = flat.feet(flat.settle(q))
+    assert rise <= rt.FOOT_LEVEL_M + 1e-4 and max(left, right) <= rt.FOOT_TILT_MAX_DEG + 0.5
+    assert flat.feet(flat.settle(np.zeros(29)))[2] == pytest.approx(0.0, abs=1e-9), "level already: unchanged"
+
+
+def test_a_stretch_stuck_on_the_floor_may_lift_a_foot_by_the_least_slack_only_below_two_cm() -> None:
+    """``FOOT_LIFT_SLACK_M``: the slack raises the limit while it is set, and is never offered at 2 cm and up."""
+    q = np.zeros(29)
+    q[G1.index("left_hip_pitch_joint")], q[G1.index("left_knee_joint")] = -0.3, 0.3
+    flat = Retargeter(G1, max_lift=0.0)
+    rise = flat.feet(q)[2]
+    assert rt.FOOT_LIFT_SLACK_M[0] < rise < rt.FOOT_LIFT_SLACK_M[-1] - 0.002
+    assert any(side == "lift" for side, *_ in flat._foot_limits(G1.forward(q)))
+    flat._lift_slack = rt.FOOT_LIFT_SLACK_M[-1]
+    assert not any(side == "lift" and past > 0 for side, _d, _push, past in flat._foot_limits(G1.forward(q)))
+    assert list(rt.FOOT_LIFT_SLACK_M) == sorted(rt.FOOT_LIFT_SLACK_M) and rt.FOOT_LIFT_SLACK_M[-1] <= 0.02

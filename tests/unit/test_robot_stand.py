@@ -112,3 +112,33 @@ def test_a_clip_with_nobody_in_it_is_left_alone() -> None:
     motion = _motion(np.zeros((5, 29)), valid=np.zeros(5, dtype=bool))
     padded, pad = stand.with_stand(motion, LIMITS, RETARGET.sole_height)
     assert padded is motion and pad == stand.Padding(0, 0)
+
+
+def test_a_move_slowed_through_the_other_hand_is_kept_apart_again_and_one_that_is_not_is_left_alone() -> None:
+    """``close``: a slowed move with a sample under the gap is kept apart on the slowed frames, and slowed again."""
+    start, end = _dance(2)
+    settle = RETARGET.settle
+    calls: list[int] = []
+
+    def hands(path: np.ndarray) -> np.ndarray:
+        calls.append(len(path))
+        return path
+
+    plain = stand._move(start, end, LIMITS, 30.0, 0.5, 3.0, settle, hands)
+    never = stand._move(start, end, LIMITS, 30.0, 0.5, 3.0, settle, hands, close=lambda _q: False)
+    assert np.array_equal(plain, never), "nothing too close: the move is exactly what it was"
+    calls.clear()
+    seen = {"rounds": 0}
+
+    def close_once(_q: np.ndarray) -> bool:
+        return seen["rounds"] == 0
+
+    def hands_counting(path: np.ndarray) -> np.ndarray:
+        calls.append(len(path))
+        if len(calls) > 1:
+            seen["rounds"] += 1
+        return path
+
+    again = stand._move(start, end, LIMITS, 30.0, 0.5, 3.0, settle, hands_counting, close=close_once)
+    assert len(calls) == 2 and calls[1] == len(again) + 1, "kept apart again on the slowed frames (and the start)"
+    assert np.allclose(again[-1], end)

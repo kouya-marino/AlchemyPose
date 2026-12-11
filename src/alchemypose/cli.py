@@ -449,8 +449,9 @@ def retarget(
     ),
     hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
     max_lift: float = typer.Option(
-        15.0, "--max-lift", min=2.0, max=100.0,
-        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
+        15.0, "--max-lift", min=0.0, max=100.0,
+        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25; "
+        "0 keeps both soles on the floor (steps become slides).",
     ),
     hand_gap: float = typer.Option(
         3.0, "--hand-gap", min=0.0, max=9.0,
@@ -664,8 +665,9 @@ def retarget_batch(
     ),
     hands: str = typer.Option("inspire", help="The G1's hands, kept clear of its body: inspire or rubber."),
     max_lift: float = typer.Option(
-        15.0, "--max-lift", min=2.0, max=100.0,
-        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25.",
+        15.0, "--max-lift", min=0.0, max=100.0,
+        help="How far one foot may lift above the other, cm: 15 for a real G1's balance; kicks may need 25; "
+        "0 keeps both soles on the floor (steps become slides).",
     ),
     hand_gap: float = typer.Option(
         3.0, "--hand-gap", min=0.0, max=9.0,

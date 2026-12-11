@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.0.1 — feet that can stay on the floor · 5.0.1 · 2026-12-11
+
+The lift limit goes down to 0: both soles stay on the floor, a leg stepping round the
+other allowed half a centimetre where it must; and two hand-gap fixes it brought out —
+a stuck stretch tries narrower windows, and a slowed move to standing is checked again.
+
 ### v5.0.0 — hands apart, and loops · 5.0.0 · 2026-12-10
 
 The hands are kept 3 cm apart (a setting) in everything exported — a margin for a real

@@ -270,3 +270,4 @@ def test_the_lift_limit_box_retargets_once_it_has_settled(qtbot, reporter) -> No
     with qtbot.waitSignal(window.robot_view.lift_changed, timeout=3000):
         pass
     assert window.robot.max_lift == pytest.approx(0.25) and asked == [True], "one retarget, at the settled value"
+    assert window.robot_view.lift_box.minimum() == 0.0, "0 keeps both soles on the floor"

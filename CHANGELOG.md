@@ -9,6 +9,47 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.0.1] — 2026-12-11
+
+Feet that can stay on the floor.
+
+### Changed
+
+- **The lift limit goes down to 0** (`--max-lift 0`, `Retargeter(max_lift=0)`; the *Lift*
+  box in the G1 panel stopped at 5 cm, the command line at 2): both soles stay on the
+  floor, level within `FOOT_LEVEL_M` (2 mm). Below `FOOT_LIFT_PUSH_GAP_M` the push starts
+  as soon as one foot is higher at all. Steps become slides and kicks stay down.
+- **A leg that must swing round the other** between two clip frames, with no way round
+  on the floor, may lift its foot by the least of `FOOT_LIFT_SLACK_M` (0.5, 1, 2 cm) that
+  finds one, for that stretch alone, and only under a 2 cm limit. The `.g1.npz` and
+  `.bm.npz` metadata name those moments (`foot_lift_slack_s`, `foot_lift_slack_m`) and
+  the `.bm.npz` now carries `foot_lift_max_m` too.
+
+### Fixed
+
+- **A stretch the hands could not get round** after the 0.25 s shoulder-first retry now
+  tries it alone over 0.15, 0.1, 0.05 and 0.4 s (`HAND_GAP_RETRY_MORE_S`), keeping the first
+  that leaves fewer stretches stuck. At 0 cm, the reference clip's 0.25 s window freed
+  5.67 s but stuck 5.37 s; 0.15 s frees it alone. The 0.25 s pass runs first, as before,
+  so every export it already resolved is unchanged.
+- **A move to or from standing slowed through the other hand.** The moves are kept
+  apart and then slowed, and slowing samples in straight lines between poses: at the end
+  of the women's Awa Odori video, with the feet held level, one sample passed a hand
+  2.3 cm through the other. The slowed move is now checked (`Retargeter.hands_too_close`),
+  kept apart again and slowed again, up to `STAND_HAND_ROUNDS` times; a move with no
+  sample too close is exactly as it was.
+
+### Measured
+
+Four Awa Odori exports at 3 rad/s, 0 cm against 15 cm: the women's and men's videos,
+the women's SMPL-X body and the reference clip. At 0 cm the feet stay within 0.18, 0.28
+and 0.37 cm of each other on three; on the women's video within 1 cm, for one frame, as
+its right leg steps round the left at 2.9 s (0.5 cm allowed). Soles within 4.5°. No
+unresolved crossings, the hands at least 3.01 cm apart, nothing touching in MuJoCo but
+the reference clip's upper arm against the torso mesh (36 frames, 48 at 15 cm). Slowed
+1.95×, 1.88×, 3.71× and 5.54× (1.89×, 1.73×, 3.84× and 4.27× at 15 cm). Every array of all
+four 15 cm exports is identical to 5.0.0's.
+
 ## [5.0.0] — 2026-12-10
 
 The hands kept apart for a real robot, and a dance performed as many times as wanted.

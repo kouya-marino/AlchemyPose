@@ -259,7 +259,8 @@ def build_reference(
         dense = retargeter.dense_path(base)
         crossings = int(dense.extras["crossings"])  # type: ignore[call-overload]
         crossing_depth = float(dense.extras["crossing_depth_m"])  # type: ignore[arg-type]
-        hands = {key: value for key, value in dense.extras.items() if key.startswith(("hand_gap", "crossing"))}
+        hands = {key: value for key, value in dense.extras.items()
+                 if key.startswith(("hand_gap", "crossing", "foot_lift"))}
         timed = fit_speed(dense, caps, stretch, fps=fps)
     else:
         factor = max(1.0, float(slowdown))
@@ -301,8 +302,10 @@ def build_reference(
         pose = stand_q(list(trimmed.joint_names))
         apart = retargeter.hands_kept_apart if retargeter.hand_gap > 0.0 else None
         opening = retargeter.hands_opened if retargeter.hand_gap > 0.0 else None
-        before = lead_in(pose, q[0], limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening)
-        after = lead_out(q[-1], pose, limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening)
+        before = lead_in(pose, q[0], limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening,
+                         retargeter.hands_too_close if apart is not None else None)
+        after = lead_out(q[-1], pose, limits, fps, budget, max_speed, retargeter.settle_with_hands, apart, opening,
+                         retargeter.hands_too_close if apart is not None else None)
         lead, tail = len(before), len(after)
         upright = np.eye(3)
         q = np.vstack([before, q, after])
@@ -400,6 +403,8 @@ def build_reference(
             f"{FOOT_RAISED_FREE_M * 100:g} cm above the other"
         ),
         "foot_lift_max_m": retargeter.max_lift,
+        "foot_lift_slack_m": hands.get("foot_lift_slack_m", 0.0),
+        "foot_lift_slack_s": hands.get("foot_lift_slack_s", []),
         "trajectory_sigma_frames": TRAJECTORY_SIGMA_FRAMES,
         "track_id": motion.track_id,
         "source": source,
@@ -546,7 +551,7 @@ def beyondmimic_arrays(reference: ReferenceMotion, training_urdf: Path) -> dict[
             "hand_gap_max_joint", "hand_gap_max_time_s", "hand_gap_max_span_s", "hand_gap_widened_s",
             "crossings_before_hand_gap",
             "unresolved_crossings", "unresolved_crossing_depth_m", "unresolved_crossing_times_s",
-            "loops", "loop_window_s", "loop_match_rad",
+            "loops", "loop_window_s", "loop_match_rad", "foot_lift_max_m", "foot_lift_slack_m", "foot_lift_slack_s",
         ) if key in meta},
     }
     out: dict[str, NDArray[Any]] = {"fps": np.array([bodies.BM_FPS], dtype=np.int64)}
