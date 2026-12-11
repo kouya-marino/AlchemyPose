@@ -239,9 +239,23 @@ def _run(args: argparse.Namespace) -> int:
                 with _on_cpu(torch, cpu):
                     return super().extract(*a, **k)
 
-            def extract_video_features(self, *a: object, **k: object) -> object:
-                with _on_cpu(torch, cpu):
-                    return super().extract_video_features(*a, **k)
+            def extract_video_features(self, video_path: object, bbx_xys: object, img_ds: float = 0.5) -> object:
+                if cpu:
+                    with _on_cpu(torch, cpu):
+                        return super().extract_video_features(video_path, bbx_xys, img_ds=img_ds)
+                # GVHMR's own puts every frame of the clip on the GPU at once,
+                # 0.75 MB each: 6 GB at the peak for a 4091-frame clip, and a
+                # longer one would not fit at all. The same model, 16 at a time.
+                from hmr4d.utils.preproc.vitfeat_extractor import get_batch  # type: ignore[import-not-found]
+
+                imgs = video_path if isinstance(video_path, torch.Tensor) else get_batch(
+                    video_path, bbx_xys, img_ds=img_ds)[0]
+                features = []
+                with torch.no_grad():
+                    for j in range(0, len(imgs), 16):
+                        out = self.extractor({"img": imgs[j : j + 16].cuda()})
+                        features.append(out.detach().cpu())
+                return torch.cat(features, dim=0).clone()
         return Announced
 
     for i, name, label in ((3, "VitPoseExtractor", "2d pose"), (4, "Extractor", "features"), (5, "SimpleVO", "camera")):

@@ -41,10 +41,11 @@ NEEDED = {
 }
 RUNNER = Path(__file__).with_name("gvhmr_runner.py")
 #: GPU memory a fit runs on the GPU whole with, GB: GVHMR's models one after
-#: another (ViTPose-H, the HMR2 image features, GVHMR). On an RTX 4070 laptop a
-#: 1616-frame clip peaked at 4.19 GB allocated, the CUDA context besides, and
-#: took 4 minutes.
-MIN_FREE_GB = 4.6
+#: another (ViTPose-H, the HMR2 image features, GVHMR), the frames fed 16 at a
+#: time (``gvhmr_runner``), so the same for any length of clip: 3.07 GB at the
+#: peak on an RTX 4070 laptop, the CUDA context besides. A 1616-frame clip took
+#: 4 minutes, a 4091-frame one 10.
+MIN_FREE_GB = 3.8
 #: With less than ``MIN_FREE_GB`` but this much free, the two large image models
 #: run on the CPU instead (``images_on_cpu``) and the rest on the GPU: slower,
 #: but it fits beside another program that holds most of the GPU. On an RTX 4070

@@ -783,7 +783,7 @@ def fit_body(
 
     Each body is written beside its video, so 'alchemypose retarget' of the
     .smplx.npz and the window's Body menu use it. Needs a CUDA GPU: with
-    less than 4.6 GB free the image models run on the CPU (slower). A video
+    less than 3.8 GB free the image models run on the CPU (slower). A video
     that already has a body is skipped (--force to redo it); one that fails is
     reported and the rest carry on.
     """
