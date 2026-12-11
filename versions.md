@@ -19,6 +19,11 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.1.1 — one more way round · 5.1.1 · 2026-12-11
+
+Hands stuck on either side of each other get a last resort — longer steps, checked all
+along — so the men's GVHMR body retargets with no crossing left.
+
 ### v5.1.0 — a body for any video · 5.1.0 · 2026-12-11
 
 `fit-body` and a Body-menu item run the user's own GVHMR on any clip and save the

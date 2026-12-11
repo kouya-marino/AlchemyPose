@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v5.1.0-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v5.1.1-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window: two people on a 1935 street photograph, each drawn as a full-body skeleton, with the layer tree and preset chips on the right](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/screenshot.png)
 
-> **5.1.0 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **5.1.1 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -55,7 +55,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `5.1.0`, and the subcommands further down do the same
+`alchemypose --version` prints `5.1.1`, and the subcommands further down do the same
 work with no window at all.
 
 Long jobs — a clip's analysis, the G1's retarget, loading the G1 or a fitted body — show
@@ -515,7 +515,14 @@ the most 0.72 rad (a right shoulder, around 29.4 s, where the lifted 3D swaps th
 places in one frame). It costs time: the arms now go round each other where they used
 to pass through, so the dance is slowed more — 3.84× instead of 2.25×. Where the hands still cannot be kept apart
 (two of the other tutorial clips: "Catch Catch", "This & That"), the command says so with
-the clip times, as does the status bar, and the metadata records them.
+the clip times, as does the status bar, and the metadata records them. *Since 5.1.1* a
+stretch still stuck after every retry, whose straight line really does pass through,
+gets one more way round: steps up to 0.5 rad (`CROSSING_JUMP_LAST_RAD`) where 0.2 was the
+rule, each checked all along rather than at its middle, the hands opened to either side
+— the speed limit slows the robot through a long step, which is better than a hand
+through the other. It freed the only crossing of the men's clip fitted by GVHMR (the
+arms swapping at 52.8 s, 5 cm deep) and one of Catch Catch's sixteen; the file names
+those moments (`crossing_long_steps_s`), and everything it does not touch is as it was.
 
 `--loops 3` performs the dance three times: a window of it whose end matches its start
 best (in pose and velocity, at least 30% of the dance) is repeated, cross-faded over
@@ -681,8 +688,9 @@ Measured on an RTX 4070 laptop that a 6 GB training run was holding, so with the
 models on the CPU: the Awa Odori women's clip (1032 frames) took 49 minutes and YENA's
 *Catch Catch* (845) 40, the GPU's share peaking at 0.55 GB, the training never short.
 Catch Catch is where a fitted body pays most: retargeted from it, the G1 is slowed 2.44×
-instead of 6.38×, 3 in-between crossings stay unresolved instead of 16, and 60 frames
-touch in MuJoCo instead of 174. On the women's clip GVHMR's body and PromptHMR's are
+instead of 7.04×, 3 in-between crossings stay unresolved instead of 15, and 60 frames
+touch in MuJoCo instead of 173. On the men's clip the GVHMR body covers all 1272 frames
+(PromptHMR's 1257) and is closer to the video's own 3D (16.8 cm against 19.8 RMS). On the women's clip GVHMR's body and PromptHMR's are
 equally close to the video's own 3D (17.8 and 16.5 cm RMS after one rotation) and
 retarget alike (1.1 and 1.3 cm median miss); GVHMR's floor is flatter (4.5° against
 13.6°), PromptHMR's hands come closer where hers meet overhead (19 cm apart, median,
@@ -1006,16 +1014,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 880 tests. On a machine with the weights cached they
+At the time of writing that is 881 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-878 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+879 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. One more checks the foot points on
 MPI's SMPL-X model itself, which is not in this repository either, when `ALCHEMYPOSE_SMPLX_MODEL`
 points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 862 passed and 18
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 863 passed and 18
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

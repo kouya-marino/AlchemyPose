@@ -9,6 +9,29 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.1.1] — 2026-12-11
+
+One more way round for hands that could not get past each other.
+
+### Fixed
+
+- **A stretch still stuck after every retry**, whose straight line really passes a
+  hand through the other or into the body, now gets a last resort: the ways round tried
+  again with the hands opened to either side and as wide again, accepting steps up to
+  `CROSSING_JUMP_LAST_RAD` (0.5 rad, where the rule is 0.2), each checked all along
+  rather than at its middle. The speed limit slows the robot through a long step. It
+  runs after the retries, so what they do is unchanged, and only where the straight line
+  crosses (a straight line already clear stays). The moments are named in both files'
+  metadata (`crossing_long_steps_s`).
+
+### Measured
+
+The men's Awa Odori clip fitted by GVHMR: 0 unresolved crossings, the hands 3.07 cm
+apart at least, nothing touching (5.1.0: one, the arms swapping at 52.8 s, one hand 4.1 cm
+into the other). Catch Catch from its video: 15 unresolved instead of 16, slowed 7.04×
+instead of 6.38×. This & That from its video, the women's and Catch Catch's GVHMR bodies,
+and every array of the four Awa Odori and reference exports: as in 5.1.0.
+
 ## [5.1.0] — 2026-12-11
 
 A body for any video: fitted here, by GVHMR, with the user's own install.
