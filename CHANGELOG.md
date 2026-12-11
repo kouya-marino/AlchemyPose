@@ -23,6 +23,9 @@ One more way round for hands that could not get past each other.
   runs after the retries, so what they do is unchanged, and only where the straight line
   crosses (a straight line already clear stays). The moments are named in both files'
   metadata (`crossing_long_steps_s`).
+- **`fit-body` runs whole on the GPU only with 4.6 GB free** (`MIN_FREE_GB`, was 4): a
+  1616-frame clip peaked at 4.19 GB allocated, the CUDA context besides. With less, the
+  image models run on the CPU, as below 4 GB before.
 
 ### Measured
 

@@ -674,7 +674,8 @@ downloads when a file is popular, so a signed-in browser is the reliable way) in
 `inputs/checkpoints/`. The install is found at `~/tools/GVHMR` or `~/GVHMR`, or named by
 `--gvhmr`, `ALCHEMYPOSE_GVHMR` or the folder the window asked for once; its Python is
 `.venv/bin/python` inside it unless `ALCHEMYPOSE_GVHMR_PYTHON` names another (a conda
-environment, say). It needs a CUDA GPU. With about 4 GB free it runs there whole; with
+environment, say). It needs a CUDA GPU. With 4.6 GB free it runs there whole (a
+1616-frame clip in 4 minutes on an RTX 4070 laptop, peaking at 4.2 GB); with
 less — another program training on it, say — its two large image models (ViTPose-H and
 HMR2's ViT-H) run on the CPU instead and the rest on what the GPU has left, capped so
 that if anything runs short it is the fit, not the other program; below 1.2 GB it does
