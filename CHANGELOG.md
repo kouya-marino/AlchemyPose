@@ -9,6 +9,52 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.1.0] — 2026-12-11
+
+A body for any video: fitted here, by GVHMR, with the user's own install.
+
+### Added
+
+- **`alchemypose fit-body VIDEO|FOLDER…`** and *Body → Fit a body to this clip with GVHMR…*:
+  run the user's own [GVHMR](https://github.com/zju3dv/GVHMR) install on a clip and
+  write `<name>.smplx.npz` beside it, where the window and `retarget` already look; the
+  window loads it when done. GVHMR is never shipped or installed by this package (its
+  licence: educational, research and non-profit use only); `inference/gvhmr.py` finds
+  it (`--gvhmr`, `ALCHEMYPOSE_GVHMR`, the folder the window remembers, `~/tools/GVHMR`,
+  `~/GVHMR`) and runs `inference/gvhmr_runner.py` with its Python, as a separate process
+  that reports its seven stages. GVHMR's y-up world is turned z up, the root's
+  translation re-derived about the shaped body's pelvis. Folders are fitted video by
+  video; a video with a body already is skipped (`--force`), one that fails is reported
+  and the rest carry on. `--moving-camera` estimates the camera's turn.
+- **The GPU is checked first**, with `nvidia-smi`, before GVHMR touches it: with 4 GB free
+  it runs whole on the GPU; with less (another program training, say) ViTPose-H and the
+  HMR2 image model run on the CPU and the rest on what is left, the fit capped so that it
+  runs short rather than the other program; below 1.2 GB it does not start and names
+  the program that holds the GPU. A GPU that runs out mid-fit is said in those words.
+- **Stage progress** in the window (`JobProgress.stage`), never over the clip's own
+  analysis; the same menu item stops a fit, and what a stopped fit had queued is dropped.
+
+### Robustness
+
+Each video's GVHMR stages are cached by its path, size, time and camera mode (GVHMR
+names them after the file alone, so two `dance.mp4`s would have shared them); a run that
+fails or is stopped leaves no half-written stage behind; the copy GVHMR reads is turned
+upright as the clip is shown (a phone's portrait clip is stored on its side); a clip
+named with spaces, `=`, brackets or in any script reaches GVHMR's config parser under a
+fixed name; and a linked clip's body is written beside the link that was opened.
+
+### Measured
+
+RTX 4070 laptop beside a 6 GB training run (image models on the CPU): the Awa Odori
+women's clip, 1032 frames, 49 min; YENA's *Catch Catch*, 845 frames, 40 min; the GPU's
+share at most 0.55 GB, the training unharmed. Catch Catch retargeted from the GVHMR body
+against from the video's 3D: slowed 2.44× against 6.38×, unresolved crossings 3 against
+16, frames touching 60 against 174. The women's clip from GVHMR against PromptHMR:
+17.8 against 16.5 cm RMS from the video's 3D after one rotation, retarget miss 1.1
+against 1.3 cm, floor 4.5° against 13.6° from level, hands 31 against 19 cm apart
+(median; hers meet overhead), and one unresolved crossing (the left hand at the hip in
+the last second, 1.6 cm), where PromptHMR's has none.
+
 ## [5.0.1] — 2026-12-11
 
 Feet that can stay on the floor.
