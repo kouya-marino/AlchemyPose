@@ -5,6 +5,7 @@ The SMPL-X model is a stand-in (``tests.support.smplx_stub``); none is shipped.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -198,3 +199,64 @@ def test_a_body_beside_the_clip_without_the_model_says_so(qtbot, window, clip_fi
     window.open_path(clip_file)
     qtbot.waitUntil(lambda: "model was not found" in window.status, timeout=5000)
     assert window.body.source is None
+
+
+def test_a_body_fitted_with_gvhmr_is_loaded_when_done(  # type: ignore[no-untyped-def]
+    qtbot, window, clip_file, tmp_path, monkeypatch
+) -> None:
+    """Body → Fit: the user's GVHMR (here a stand-in) writes the body beside the clip, and the window loads it."""
+    from alchemypose.inference import gvhmr
+
+    monkeypatch.setenv("ALCHEMYPOSE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALCHEMYPOSE_SMPLX_MODEL", str(write_model(tmp_path / "SMPLX_NEUTRAL.npz")))
+    monkeypatch.setattr(gvhmr, "find_install", lambda folder=None: gvhmr.Install(tmp_path, Path(sys.executable)))
+    monkeypatch.setattr(gvhmr.Install, "missing", lambda self: [])
+
+    def fake_fit(video, out=None, install=None, moving_camera=False, on_stage=None, cancel=None, on_line=None):  # type: ignore[no-untyped-def]
+        for i, name in enumerate(gvhmr.STAGES, 1):
+            on_stage(gvhmr.Stage(i, len(gvhmr.STAGES), name))
+        return write_motion(gvhmr.beside(video), frames=12, fps=12.0)
+
+    monkeypatch.setattr(gvhmr, "fit", fake_fit)
+    window._fit_body()
+    assert "Open a video" in window.status
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
+    window._fit_body()
+    qtbot.waitUntil(lambda: window.body.source is not None, timeout=5000)
+    assert window.body.source.path == clip_file.with_name("walk.smplx.npz")
+    assert "found beside the clip" in window.status
+    assert window.body_fit_action.text().startswith("Fit a body")
+    window.replace_body_prompt = lambda _parent, _path: False                # asked before fitting over it
+    window._fit_body()
+    assert not window.fitter.running
+
+
+def test_a_stopped_fit_reports_nothing_more(qtbot, monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """What a stopped fit had already queued (a stage, its end) is dropped, so the bar is not brought back."""
+    import threading
+
+    from alchemypose.gui.body import BodyFitter
+    from alchemypose.inference import gvhmr
+
+    release = threading.Event()
+
+    def slow_fit(video, out=None, install=None, moving_camera=False, on_stage=None, cancel=None, on_line=None,  # type: ignore[no-untyped-def]
+                 images_on_cpu=None):
+        release.wait(5)
+        on_stage(gvhmr.Stage(4, 7, "features"))                     # arrives after Stop
+        return tmp_path / "x.smplx.npz"
+
+    monkeypatch.setattr(gvhmr, "fit", slow_fit)
+    fitter = BodyFitter()
+    heard: list[object] = []
+    fitter.stage.connect(heard.append)
+    fitter.done.connect(heard.append)
+    fitter.fit(tmp_path / "x.mp4", gvhmr.Install(tmp_path, Path(sys.executable)))
+    assert fitter.running
+    fitter.stop()
+    assert not fitter.running and fitter.stopping
+    release.set()
+    qtbot.waitUntil(lambda: not fitter.stopping, timeout=5000)
+    qtbot.wait(50)
+    assert heard == []

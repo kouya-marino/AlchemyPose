@@ -72,6 +72,17 @@ class JobProgress:
             self._tenth = tenth
             _log.info("%s: %d/%d frames (%d%%), %.1f s", label, done, total, percent, elapsed)
 
+    def stage(self, label: str, index: int, count: int, name: str) -> None:
+        """Stage ``index`` of ``count`` (``name``) of a job that goes in stages rather than frames."""
+        if label != self._label:
+            self.start(label, count)
+        self.bar.setRange(0, count)
+        self.bar.setFormat("%v/%m")
+        self.bar.setValue(max(index - 1, 0))
+        elapsed = time.monotonic() - self._started
+        self._status(f"{label} · {index}/{count} {name} · {elapsed:.0f} s")
+        _log.info("%s: %d/%d %s, %.1f s", label, index, count, name, elapsed)
+
     def finish(self, message: str = "") -> None:
         """End the job under way; ``message`` (if any) goes to the log with the time it took."""
         if self._label:

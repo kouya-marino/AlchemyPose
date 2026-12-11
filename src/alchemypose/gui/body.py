@@ -175,3 +175,71 @@ class BodyController(QObject):
     def _on_failed(self, message: str, generation: int) -> None:
         if generation == self._generation:
             self.failed.emit(message)
+
+
+class BodyFitter(QObject):
+    """Fits a body to a video with the user's GVHMR in the background (``inference.gvhmr``); one at a time.
+
+    As ``BodyController``: each fit has a generation, and what a stopped one
+    still reports (a stage already queued) is dropped.
+    """
+
+    stage = Signal(object)          # gvhmr.Stage
+    done = Signal(object)           # Path of the body written
+    failed = Signal(str)
+
+    _staged = Signal(object, int)
+    _finished = Signal(object, int)
+    _broke = Signal(str, int)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._cancel: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+        self._generation = 0
+        self._staged.connect(lambda s, g: self.stage.emit(s) if g == self._generation else None)
+        self._finished.connect(lambda p, g: self.done.emit(p) if g == self._generation else None)
+        self._broke.connect(lambda m, g: self.failed.emit(m) if g == self._generation else None)
+
+    @property
+    def running(self) -> bool:
+        return self._cancel is not None
+
+    @property
+    def stopping(self) -> bool:
+        """A stopped fit whose process has not exited yet."""
+        return self._cancel is None and self._thread is not None and self._thread.is_alive()
+
+    def fit(self, video: Path, install: object) -> None:
+        from alchemypose.inference import gvhmr
+
+        assert isinstance(install, gvhmr.Install)
+        self.stop()
+        self._generation += 1
+        generation = self._generation
+        cancel = threading.Event()
+        self._cancel = cancel
+
+        def run() -> None:
+            try:
+                path = gvhmr.fit(video, install=install, cancel=cancel,
+                                 on_stage=lambda s: self._staged.emit(s, generation))
+            except Exception as exc:  # noqa: BLE001 - reported, never raised into Qt
+                if not cancel.is_set():
+                    self._broke.emit(str(exc), generation)
+                return
+            finally:
+                if self._cancel is cancel:
+                    self._cancel = None
+            if not cancel.is_set():
+                self._finished.emit(path, generation)
+
+        self._thread = threading.Thread(target=run, name="alchemypose-gvhmr", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop a fit under way (its process too); nothing is written, and nothing more is reported."""
+        if self._cancel is not None:
+            self._cancel.set()
+            self._cancel = None
+            self._generation += 1

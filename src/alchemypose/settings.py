@@ -1,7 +1,8 @@
 """What the user chose once and should not be asked again: a small JSON file in their config folder.
 
-Two paths, so far: the URDF a BeyondMimic policy is trained on, and the SMPL-X
-model. Both are the user's own files, which this package must not ship — the
+Three paths, so far: the URDF a BeyondMimic policy is trained on, the SMPL-X
+model, and the folder of the user's GVHMR install.
+All are the user's own, which this package must not ship — the
 training URDF is the user's robot (a G1 with Inspire hands grafted on, its
 masses theirs), the SMPL-X model MPI's to license — so they are pointed at,
 never copied. The file is ``settings.json`` under the platform's per-user
@@ -26,8 +27,13 @@ _log = logging.getLogger(__name__)
 
 TRAINING_URDF = "training_urdf"
 SMPLX_MODEL = "smplx_model"
+GVHMR = "gvhmr"
 #: The environment variable that overrides each remembered path.
-ENVIRONMENT = {TRAINING_URDF: "ALCHEMYPOSE_TRAINING_URDF", SMPLX_MODEL: "ALCHEMYPOSE_SMPLX_MODEL"}
+ENVIRONMENT = {
+    TRAINING_URDF: "ALCHEMYPOSE_TRAINING_URDF", SMPLX_MODEL: "ALCHEMYPOSE_SMPLX_MODEL", GVHMR: "ALCHEMYPOSE_GVHMR",
+}
+#: Remembered folders rather than files.
+FOLDERS = {GVHMR}
 
 
 def settings_file() -> Path:
@@ -57,7 +63,7 @@ def remembered(key: str) -> Path | None:
             path = Path(value).expanduser()
             if path.is_dir() and key == SMPLX_MODEL:
                 path = path / "SMPLX_NEUTRAL.npz"
-            if path.is_file():
+            if path.is_dir() if key in FOLDERS else path.is_file():
                 return path
     return None
 

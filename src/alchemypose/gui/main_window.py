@@ -91,6 +91,20 @@ def ask_body_model(parent: QWidget) -> Path | None:
     return Path(name) if name else None
 
 
+def ask_gvhmr_folder(parent: QWidget) -> Path | None:
+    """A folder dialog for the user's GVHMR install (cloned from github.com/zju3dv/GVHMR)."""
+    name = QFileDialog.getExistingDirectory(parent, "Your GVHMR folder (github.com/zju3dv/GVHMR, set up per its guide)")
+    return Path(name) if name else None
+
+
+def ask_replace_body(parent: QWidget, path: Path) -> bool:
+    """Whether to fit again over the body already beside the clip."""
+    from PySide6.QtWidgets import QMessageBox
+
+    answer = QMessageBox.question(parent, "Fit the body again?", f"{path.name} is already beside the clip. Replace it?")
+    return answer == QMessageBox.StandardButton.Yes
+
+
 def default_engine_factory(preset: str = DEFAULT_PRESET) -> PoseEngine:
     """Build the real engine.
 
@@ -237,6 +251,8 @@ class MainWindow(QMainWindow):
         #: Ask for a fitted body's motion, and (once a session) the user's SMPL-X model.
         self.body_motion_prompt: Callable[[QWidget], Path | None] = ask_body_motion
         self.body_model_prompt: Callable[[QWidget], Path | None] = ask_body_model
+        self.gvhmr_prompt: Callable[[QWidget], Path | None] = ask_gvhmr_folder
+        self.replace_body_prompt: Callable[[QWidget, Path], bool] = ask_replace_body
         self._body_model_path: Path | None = None
         self._body_frame: tuple[int, tuple[float, float] | None] | None = None
         self._body_automatic = False
@@ -279,9 +295,10 @@ class MainWindow(QMainWindow):
         self.robot_view.setMinimumWidth(300)
         self.robot_view.hide()
         self.robot = RobotController(parent=self)
-        from alchemypose.gui.body import BodyController
+        from alchemypose.gui.body import BodyController, BodyFitter
 
         self.body = BodyController(parent=self)
+        self.fitter = BodyFitter(parent=self)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(stage)
@@ -353,6 +370,9 @@ class MainWindow(QMainWindow):
         self.robot.model_ready.connect(self._on_robot_model)
         self.body.ready.connect(self._on_body_ready)
         self.body.failed.connect(self._on_body_failed)
+        self.fitter.stage.connect(self._on_fit_stage)
+        self.fitter.done.connect(self._on_fit_done)
+        self.fitter.failed.connect(self._on_fit_failed)
         self.robot.progress.connect(self._on_robot_progress)
         self.robot.motion_ready.connect(self._on_robot_motion)
         self.robot_view.timing_changed.connect(self.robot.set_timing)
@@ -706,6 +726,12 @@ class MainWindow(QMainWindow):
             "A body fitted to the clip by another model (PromptHMR's smplx.npz), on your own SMPL-X model"
         )
         self.body_load_action.triggered.connect(self._load_body)
+        self.body_fit_action = QAction("Fit a body to this clip with GVHMR…", self)
+        self.body_fit_action.setToolTip(
+            "Run your own GVHMR install on the clip (a CUDA GPU, a few minutes) and save the body beside it "
+            "as <name>.smplx.npz; it loads when done"
+        )
+        self.body_fit_action.triggered.connect(self._fit_body)
         self.body_show_action = QAction("Show the body in 3D", self)
         self.body_show_action.setCheckable(True)
         self.body_show_action.setChecked(True)
@@ -716,7 +742,8 @@ class MainWindow(QMainWindow):
         self.body_follow_action.toggled.connect(lambda _on: self._retarget_current())
         self.body_drop_action = QAction("Remove the body", self)
         self.body_drop_action.triggered.connect(self._drop_body)
-        for action in (self.body_load_action, self.body_show_action, self.body_follow_action, self.body_drop_action):
+        for action in (self.body_fit_action, self.body_load_action, self.body_show_action, self.body_follow_action,
+                       self.body_drop_action):
             menu.addAction(action)
         self._update_body_actions()
 
@@ -743,6 +770,79 @@ class MainWindow(QMainWindow):
             return
         self._body_model_path = model
         self._start_body_load(beside, model, automatic=True)
+
+    _FIT_LABEL = "Fitting the body (GVHMR)"
+
+    def _fit_body(self) -> None:
+        """Fit a body to the open clip with the user's GVHMR (or stop the fit under way)."""
+        if self.fitter.running:
+            self.fitter.stop()
+            if self.progress.active == self._FIT_LABEL:
+                self.progress.finish("stopped")
+            self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
+            self.set_status("Body fit stopped: nothing was written.")
+            return
+        if self.fitter.stopping:
+            self.set_status("The last body fit is still stopping: try again in a moment.")
+            return
+        path = self.video.path if self.video.is_open else None
+        if path is None:
+            self.set_status("Open a video first: GVHMR fits a body to a video.")
+            return
+        from alchemypose import settings
+        from alchemypose.inference import gvhmr
+
+        install = gvhmr.find_install()
+        if install is None:
+            folder = self.gvhmr_prompt(self)
+            if folder is None:
+                return
+            install = gvhmr.find_install(folder)
+            if install is None:
+                self.set_status(f"{folder} is not a GVHMR folder (no tools/demo/demo.py): see README, "
+                                "'Fit a body with GVHMR'.")
+                return
+            settings.remember(settings.GVHMR, install.folder)
+        lacking = install.missing()
+        if lacking:
+            self.set_status(f"GVHMR at {install.folder} is missing " + "; ".join(lacking))
+            return
+        target = gvhmr.beside(path)
+        if target.exists() and not self.replace_body_prompt(self, target):
+            return
+        self._fit_video = path
+        self.body_fit_action.setText("Stop fitting the body")
+        self.progress.start(self._FIT_LABEL, len(gvhmr.STAGES))
+        self.fitter.fit(path, install)
+
+    def _on_fit_stage(self, stage: object) -> None:
+        from alchemypose.inference.gvhmr import Stage
+
+        assert isinstance(stage, Stage)
+        if self.progress.active in ("", self._FIT_LABEL):     # never over the clip's own analysis
+            self.progress.stage(self._FIT_LABEL, stage.index, stage.count, stage.name)
+
+    def _on_fit_done(self, path: object) -> None:
+        assert isinstance(path, Path)
+        if self.progress.active == self._FIT_LABEL:
+            self.progress.finish(path.name)
+        self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
+        if not self.video.is_open or self.video.path != getattr(self, "_fit_video", None):
+            self.set_status(f"Body saved as {path} (its clip is no longer open).")
+            return
+        self._drop_body()
+        if self.video.result is None:
+            # Aligned to the clip's 3D, which is still being made: loaded
+            # with it, once the analysis is in (``_load_body_beside``).
+            self.set_status(f"Body saved as {path.name}: it loads once the clip's analysis is done.")
+            return
+        self._load_body_beside()
+
+    def _on_fit_failed(self, message: str) -> None:
+        if self.progress.active == self._FIT_LABEL:
+            self.progress.finish(f"failed: {message}")
+        self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
+        self.set_status(f"Body fit failed: {message}")
 
     def _load_body(self) -> None:
         """Ask for a fitted body's motion (and, once, the SMPL-X model), then load it beside the open clip."""
@@ -1329,6 +1429,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         """Stop the worker before the widgets it would report to disappear."""
         self.live.stop()
+        self.fitter.stop()
         self._bridge.stop()
         self.video.close()
         super().closeEvent(event)
