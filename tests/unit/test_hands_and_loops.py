@@ -127,3 +127,43 @@ def test_the_loop_line_says_how_long() -> None:
     window = looping.LoopWindow(0, 295, 0.01, 24.0)
     expected = "loop 4x: 12.3 s window, total 3 min 41 s incl. 1.5 s stand-in, 2.0 s stand-out"
     assert window.describe(4, 221.0, 1.5, 2.0) == expected
+
+
+def test_a_stretch_with_no_way_round_tries_the_last_resort_and_says_where(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only when the ordinary ways round and the retries fail, and the straight line truly crosses:
+    longer steps (``CROSSING_JUMP_LAST_RAD``), named in the extras."""
+    count = 3
+    q = np.zeros((count, 29))
+    q[2, G1.index("left_shoulder_pitch_joint")] = 0.6                       # one stretch long enough to split
+    motion = RobotMotion(
+        joint_names=G1.joint_names, times=np.arange(count) / 24.0, q=q,
+        root_rotation=np.tile(np.eye(3), (count, 1, 1)), root_height=np.full(count, 0.75),
+        valid=np.ones(count, dtype=bool), error=np.zeros(count), camera_to_world=np.eye(3),
+        clip_time=np.arange(count) / 24.0,
+    )
+    retargeter = Retargeter(G1)
+    monkeypatch.setattr(retargeter, "keep_hands_apart", lambda q, **_k: (q.copy(), {}))
+
+    def settled_with_a_jump(frames: np.ndarray, end: np.ndarray | None = None, rate: float = 0.0) -> np.ndarray:
+        out = frames.copy()
+        out[len(out) // 2, G1.index("left_elbow_joint")] += 1.0            # forwards, it jumps
+        return out
+
+    monkeypatch.setattr(retargeter, "settle_path", settled_with_a_jump)
+    monkeypatch.setattr(retargeter, "settle_with_hands", lambda x: x)
+    monkeypatch.setattr(retargeter, "hand_gap_at", lambda x: 0.0)          # the straight line passes through
+    calls: list[bool] = []
+
+    def way_round(start, end, count, step, last_resort=False):  # type: ignore[no-untyped-def]
+        calls.append(last_resort)
+        if not last_resort:
+            return None
+        f = np.arange(1, count) / count
+        return f, start + np.outer(f, end - start)
+
+    monkeypatch.setattr(retargeter, "_way_round", way_round)
+    dense = retargeter.dense_path(motion)
+    assert calls[-1] is True and calls.count(True) == 1 and False in calls, "the ordinary ways first"
+    assert dense.extras["crossings"] == 0
+    assert dense.extras["crossing_long_steps_s"] == [pytest.approx(1 / 24.0)]
+    assert rt.CROSSING_JUMP_RAD < rt.CROSSING_JUMP_LAST_RAD <= 0.5
