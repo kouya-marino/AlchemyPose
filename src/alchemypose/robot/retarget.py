@@ -410,6 +410,13 @@ HAND_GAP_TURN_DEG = 45.0
 #: may take before the straight line is kept instead (``Retargeter._way_round``):
 #: 0.07 s at 3 rad/s, which the timing slows the robot through.
 CROSSING_JUMP_RAD = 0.2
+#: The last resort for a stretch with no way round within that: one step up to
+#: this large, if every point along it, not only its middle, is clear, and the
+#: hands opened to either side. A step the speed limit slows the robot through
+#: is better than a straight line through the other hand: on a GVHMR body of the
+#: Awa Odori men's clip, the arms swapping at 52.8 s went round in 0.36 rad
+#: steps where the straight line passed one hand 5 cm through the other.
+CROSSING_JUMP_LAST_RAD = 0.5
 #: Steps between clip frames larger than this, radians on any joint, are
 #: split for ``Retargeter.dense_path``.
 DENSE_STEP_RAD = 0.05
@@ -1569,10 +1576,12 @@ class Retargeter:
                            extras={**motion.extras, "clip_fps": fps, "crossings": 0, "crossing_depth_m": 0.0})
 
         slacked: dict[int, float] = {}                    # stretch: the lift it was allowed
+        long_steps: set[int] = set()                     # stretches gone round in steps up to CROSSING_JUMP_LAST_RAD
 
-        def bridge(i: int, q: F64) -> tuple[F64, F64, bool, F64] | None:
+        def bridge(i: int, q: F64, last_resort: bool = False) -> tuple[F64, F64, bool, F64] | None:
             """The poses between clip frames ``i`` and ``i + 1``: fractions, poses, unresolved, the straight line."""
             slacked.pop(i, None)
+            long_steps.discard(i)
             delta = q[i + 1] - q[i]
             count = int(np.ceil(np.abs(delta).max() / step))
             if count <= 1 or not (motion.valid[i] and motion.valid[i + 1]):
@@ -1594,6 +1603,10 @@ class Retargeter:
                         self._lift_slack = 0.0
                     if found is not None:
                         slacked[i] = slack
+                if found is None and last_resort:
+                    found = self._way_round(q[i], q[i + 1], count, step, last_resort=True)
+                    if found is not None:
+                        long_steps.add(i)
                 if found is not None:
                     f, settled = found
                     jumps = False
@@ -1655,6 +1668,20 @@ class Retargeter:
                 if widened:
                     clip_hands = {**clip_hands, **self._correction_stats(q - motion.q),
                                   "hand_gap_widened_s": [float(times[i] - times[0]) for i in sorted(set(widened))]}
+                # Last, and only for what is still stuck: longer steps, checked
+                # all along (``CROSSING_JUMP_LAST_RAD``). After the retries, so
+                # that what they do is as it was; this can only take a
+                # crossing away.
+                def crosses(found: tuple[F64, F64, bool, F64]) -> bool:
+                    """Whether a stretch left straight really passes through (else it stays straight)."""
+                    return any(self.intrusion(x, legs=True) > CLEARANCE_M + 1e-4
+                               or self.hand_gap_at(x) < self.hand_gap - 1e-3 for x in found[3])
+
+                for i, b in enumerate(stretches):
+                    if b is not None and b[2] and crosses(b):
+                        again_i = bridge(i, q, last_resort=True)
+                        if not unresolved(again_i):
+                            stretches[i] = again_i
         parts_t, parts_q, parts_i = [np.array([0.0])], [q[:1]], [np.array([0])]
         crossings, deepest = 0, 0.0
         crossed: list[int] = []
@@ -1713,10 +1740,13 @@ class Retargeter:
             extras={**motion.extras, "clip_fps": fps, "crossings": crossings, "crossing_depth_m": deepest,
                     "crossing_times_s": [float(clip[i]) for i in crossed], **hands,
                     "foot_lift_slack_s": [float(clip[i]) for i in sorted(slacked)],
-                    "foot_lift_slack_m": max(slacked.values(), default=0.0)},
+                    "foot_lift_slack_m": max(slacked.values(), default=0.0),
+                    "crossing_long_steps_s": [float(clip[i]) for i in sorted(long_steps)]},
         )
 
-    def _way_round(self, start: F64, end: F64, count: int, step: float) -> tuple[F64, F64] | None:
+    def _way_round(
+        self, start: F64, end: F64, count: int, step: float, last_resort: bool = False
+    ) -> tuple[F64, F64] | None:
         """Sub-frame positions (0-1) and poses from ``start`` to ``end`` that keep everything apart, or ``None``.
 
         For a stretch whose path settled forwards jumps: settled backwards from
@@ -1726,6 +1756,8 @@ class Retargeter:
         with the hands ``hand_gap`` apart (the timing moves in straight lines
         between poses). On an Awa Odori clip, 14 of 18 such stretches settled
         clear but jumped 0.10-0.19 rad, over the plain rule's 0.10.
+        ``last_resort``: the hands opened to both sides, as wide again too, a
+        jump up to ``CROSSING_JUMP_LAST_RAD``, every step checked all along.
         """
         delta = end - start
         f = np.arange(1, count) / count
@@ -1746,19 +1778,33 @@ class Retargeter:
             for x, t in zip(straight, fine, strict=True)
         ])
         candidates.append((fine, self.settle_path(wide, end=end, rate=step / 4)))
+        if last_resort:
+            for sign, width in ((-side, HAND_GAP_WIDE_M), (side, 2 * HAND_GAP_WIDE_M), (-side, 2 * HAND_GAP_WIDE_M)):
+                opened = np.array([
+                    self._hands_apart(x, np.array([0.0, sign, 0.0]), self.hand_gap + width * np.sin(np.pi * t))
+                    for x, t in zip(straight, fine, strict=True)
+                ])
+                candidates.append((fine, self.settle_path(opened, end=end, rate=step / 4)))
+        limit = CROSSING_JUMP_LAST_RAD if last_resort else CROSSING_JUMP_RAD
 
         def jump(path: F64) -> float:
             return float(np.abs(np.diff(np.vstack([start, path, end]), axis=0)).max())
 
         def clear(path: F64) -> bool:
             poses = np.vstack([start, path, end])
-            for x in np.vstack([path, (poses[:-1] + poses[1:]) / 2]):
+            between = [(poses[:-1] + poses[1:]) / 2]
+            if last_resort:                                 # a long step can pass through between its ends
+                for a, b in zip(poses[:-1], poses[1:], strict=True):
+                    parts = int(np.ceil(np.abs(b - a).max() / (step / 2)))
+                    if parts > 2:
+                        between.append(a + np.outer(np.arange(1, parts) / parts, b - a))
+            for x in np.vstack([path, *between]):
                 if self.intrusion(x, legs=True) > CLEARANCE_M + 1e-4 or self.hand_gap_at(x) < self.hand_gap - 2e-3:
                     return False
             return True
 
         for positions, path in sorted(candidates, key=lambda c: jump(c[1])):
-            if jump(path) <= CROSSING_JUMP_RAD + 1e-9 and clear(path):
+            if jump(path) <= limit + 1e-9 and clear(path):
                 return positions, path
         return None
 

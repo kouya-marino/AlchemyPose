@@ -782,9 +782,10 @@ def fit_body(
     """Fit an SMPL-X body to videos with your own GVHMR install (research use only; not shipped here).
 
     Each body is written beside its video, so 'alchemypose retarget' of the
-    .smplx.npz and the window's Body menu use it. Needs a CUDA GPU with about
-    4 GB free. A video that already has a body is skipped (--force to redo it);
-    one that fails is reported and the rest carry on.
+    .smplx.npz and the window's Body menu use it. Needs a CUDA GPU: with
+    less than 3.8 GB free the image models run on the CPU (slower). A video
+    that already has a body is skipped (--force to redo it); one that fails is
+    reported and the rest carry on.
     """
     from alchemypose.inference import gvhmr as gv
     from alchemypose.media.video import is_video_path
