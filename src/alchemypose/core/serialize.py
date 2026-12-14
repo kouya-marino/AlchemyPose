@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from alchemypose.core.schema import Camera, PersonPose, PoseFrame, PoseResult, Space
 from alchemypose.core.topology import COCO_WHOLEBODY_133, Topology
+from alchemypose.core.tracking import still_tracks
 
 _log = logging.getLogger(__name__)
 
@@ -98,6 +99,9 @@ def to_json(result: PoseResult) -> str:
             if result.camera is not None
             else None
         ),
+        # Derived, for readers: the track ids that never move in the picture
+        # (``core.tracking.still_tracks``). Not read back; it is recomputed.
+        "still_tracks": sorted(still_tracks(result.frames)),
         "frames": [
             {
                 "frame_index": f.frame_index,

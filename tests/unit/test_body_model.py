@@ -20,6 +20,9 @@ from alchemypose.errors import BodyModelError
 from alchemypose.robot import retarget as rt
 from tests.support.smplx_stub import rest_joints, write_model, write_motion
 
+#: The developer's own SMPL-X model, for the checks that need the real one (never shipped).
+_REAL_MODEL = os.environ.get("ALCHEMYPOSE_SMPLX_MODEL")
+
 
 @pytest.fixture(autouse=True)
 def _no_model_of_the_users(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,6 +107,56 @@ def test_wholebody_carries_the_body_feet_and_hands_and_scores_nothing_else(model
     assert int(scores.sum()) == 12 + 2 + 30 + 6                  # body, hand roots, finger joints, feet
     up = points[0, at["left_shoulder"]] - points[0, at["left_ankle"]]
     assert up[2] > 1.0, "stood up by the root rotation: z is up"
+
+
+def test_display_points_add_the_head_fingertips_and_face_and_leave_wholebody_alone(tmp_path: Path) -> None:
+    path = write_model(tmp_path / "SMPLX_NEUTRAL.npz")
+    with np.load(path) as data:
+        arrays = dict(data)
+    # A face of 68 landmarks, each a third of the way along three vertices hung from the head (joint 15).
+    corners = np.arange(1000, 1000 + 68 * 3).reshape(68, 3)
+    arrays["v_template"][corners.reshape(-1)] = arrays["v_template"][15] + np.array([0.0, 0.05, 0.1])
+    arrays["weights"][corners.reshape(-1)] = 0.0
+    arrays["weights"][corners.reshape(-1), 15] = 1.0
+    arrays["f"] = np.vstack([arrays["f"], corners])
+    face_rows = np.arange(1, 69)
+    np.savez(path, **arrays, lmk_faces_idx=face_rows[17:], lmk_bary_coords=np.full((51, 3), 1 / 3),
+             dynamic_lmk_faces_idx=np.tile(face_rows[:17], (79, 1)),
+             dynamic_lmk_bary_coords=np.full((79, 17, 3), 1 / 3))
+    model = bm.BodyModel.load(path)
+    assert model.face_triangles is not None and model.face_triangles.shape == (68, 3)
+    posed = bm.pose(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz")))
+    shown, scores = bm.display_points(model, posed)
+    points, kept = bm.wholebody(model, posed)
+    at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
+    assert np.array_equal(shown[:, kept > 0], points[:, kept > 0]), "the retarget's points are the same"
+    assert scores.min() == 1.0, "every one of the 133 is drawn"
+    head = posed.joints[0, 15]
+    assert np.linalg.norm(shown[0, at["face_30"]] - head) == pytest.approx(np.linalg.norm([0.0, 0.05, 0.1]))
+
+
+def test_a_model_without_face_landmarks_still_draws_the_head_and_fingertips(
+    model: bm.BodyModel, tmp_path: Path
+) -> None:
+    posed = bm.pose(model, bm.BodyMotion.load(write_motion(tmp_path / "m.npz")))
+    _points, scores = bm.display_points(model, posed)
+    at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
+    assert model.face_triangles is None
+    assert scores[at["nose"]] == scores[at["right_pinky_4"]] == 1.0 and scores[at["face_0"]] == 0.0
+
+
+@pytest.mark.skipif(not _REAL_MODEL, reason="set ALCHEMYPOSE_SMPLX_MODEL to your SMPLX_NEUTRAL.npz to run")
+def test_the_head_face_and_fingertips_are_where_they_belong_on_the_real_model() -> None:
+    real = bm.BodyModel.load(Path(str(_REAL_MODEL)))
+    v = real.v_template
+    neck = (real.j_regressor @ v)[12]
+    nose, l_eye, r_eye = (v[bm.HEAD_VERTICES[k]] for k in ("nose", "left_eye", "right_eye"))
+    assert nose[2] > neck[2] + 0.08 and l_eye[0] > 0.02 > -0.02 > r_eye[0], "rest SMPL-X faces +z, its left is +x"
+    assert v[bm.FINGERTIP_VERTICES["left_middle_4"]][0] > 0.8 > -0.8 > v[bm.FINGERTIP_VERTICES["right_middle_4"]][0]
+    assert real.face_triangles is not None and real.face_weights is not None
+    face = np.einsum("lkc,lk->lc", v[real.face_triangles], real.face_weights)
+    assert np.all(np.abs(face[:, 1] - nose[1]) < 0.12), "all 68 on the face"
+    assert face[0, 0] < 0 < face[16, 0] and abs(face[0, 0] + face[16, 0]) < 0.005, "the jaw line straight on"
 
 
 # ------------------------------------------------------------- retargeting

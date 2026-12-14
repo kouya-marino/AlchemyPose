@@ -142,6 +142,26 @@ def test_significant_tracks_drops_flicker() -> None:
     assert significant_tracks(tuple(frames)) == 1
 
 
+def test_significant_tracks_gives_a_still_figure_no_chip() -> None:
+    from dataclasses import replace
+
+    import numpy as np
+
+    from alchemypose.core.schema import PoseFrame
+    from alchemypose.core.tracking import renumber_by_presence
+    from alchemypose.gui.video import significant_tracks
+    from tests.support.fakes import walker
+
+    painting = walker(0, x0=500)
+    frames = []
+    for i in range(100):
+        still = replace(painting, keypoints=(painting.keypoints + np.float32(0.3 * (i % 2))), track_id=0)
+        frames.append(PoseFrame(i, i / 30, (640, 480), (still, replace(walker(i), track_id=1))))
+    ranked = renumber_by_presence(tuple(frames))
+    assert significant_tracks(ranked) == 1
+    assert ranked[50].people[1].track_id == 0          # the walker is person 1
+
+
 # ---------------------------------------------------------------- the window
 
 

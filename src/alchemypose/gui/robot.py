@@ -2,7 +2,8 @@
 
 The retarget runs once per clip and person, in the background — 300 frames
 take tens of seconds — and playback then reads joint angles by frame index,
-exactly as the skeleton reads keypoints. Threading follows ``gui/bridge.py``:
+exactly as the skeleton reads keypoints. It is kept on disk (``robot.cache``),
+so the same clip, person and settings opened again are read back instead. Threading follows ``gui/bridge.py``:
 the worker thread only emits; every slot runs on the GUI thread.
 
 A clip's motion is shown as the robot would perform it: stretched in time
@@ -24,6 +25,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from alchemypose.core.schema import PoseFrame
+from alchemypose.robot import cache as motion_cache
 from alchemypose.robot.looping import LoopError, LoopWindow, loop
 from alchemypose.robot.retarget import (
     FOOT_LIFT_MAX_M,
@@ -76,6 +78,8 @@ class RobotController(QObject):
         self.loop_window: LoopWindow | None = None
         self.loop_problem = ""
         self._retargeter: Retargeter | None = None
+        #: Read and keep retargets on disk (``robot.cache``): a clip opened again shows its G1 at once.
+        self.use_cache = True
         #: The dance with the poses between its frames made feasible (``Retargeter.dense_path``), timed on demand.
         self._path: RobotMotion | None = None
         self._hips: dict[str, np.ndarray] = {}
@@ -141,8 +145,18 @@ class RobotController(QObject):
                     if done % 10 == 0 or done == total:
                         self.progress.emit(done, total)
 
-                dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick, to_world=to_world)
-                path = retargeter.dense_path(dance)
+                key = motion_cache.motion_key(
+                    frames, track_id, to_world, joint_names=robot.joint_names, hands=hands, max_lift=max_lift,
+                    hand_gap=hand_gap,
+                )
+                cached = motion_cache.load(key) if self.use_cache else None
+                if cached is not None:
+                    dance, path = cached
+                else:
+                    dance = retargeter.retarget(frames, track_id=track_id, on_progress=tick, to_world=to_world)
+                    path = retargeter.dense_path(dance)
+                    if self.use_cache and not stop.is_set():
+                        motion_cache.store(key, dance, path)
                 shown = timed(path, retargeter, max_speed, stretch, loops)
             except _Superseded:
                 return

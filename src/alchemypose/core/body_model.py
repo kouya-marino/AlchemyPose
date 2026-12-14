@@ -59,6 +59,18 @@ FOOT_VERTICES: dict[str, int] = {
     "right_big_toe": 8463, "right_small_toe": 8474, "right_heel": 8635,
 }
 
+#: Mesh vertices for the head's points and the fingertips, drawn only (``display_points``):
+#: SMPL-X's own vertex numbering, read off the template — the nose 11 cm in front of the
+#: head's axis, the eyes 3.4 cm either side of it, the ears 7 cm, each fingertip at the end
+#: of its finger.
+HEAD_VERTICES: dict[str, int] = {
+    "nose": 9120, "left_eye": 9448, "right_eye": 9929, "left_ear": 6, "right_ear": 616,
+}
+FINGERTIP_VERTICES: dict[str, int] = {
+    "left_thumb_4": 5361, "left_index_4": 4933, "left_middle_4": 5058, "left_ring_4": 5169, "left_pinky_4": 5286,
+    "right_thumb_4": 8079, "right_index_4": 7669, "right_middle_4": 7794, "right_ring_4": 7905, "right_pinky_4": 8022,
+}
+
 #: The model arrays read, and the shape each must have (``None``: any size).
 _MODEL_ARRAYS: dict[str, tuple[int | None, ...]] = {
     "v_template": (None, 3),
@@ -137,6 +149,11 @@ class BodyModel:
     weights: F64               # (V, 55)
     faces: NDArray[np.int64]   # (F, 3)
     source: str = ""
+    #: The 68 face landmarks (COCO-WholeBody's face, in iBUG order) as triangles of the
+    #: mesh and barycentric weights in them: the jaw line as seen with the head straight,
+    #: then the 51 of the brows, nose, eyes and mouth. ``None`` if the file has none.
+    face_triangles: NDArray[np.int64] | None = None   # (68, 3) vertex indices
+    face_weights: F64 | None = None                    # (68, 3)
 
     @classmethod
     def load(cls, path: Path) -> BodyModel:
@@ -171,15 +188,36 @@ class BodyModel:
         parents[0] = -1
         if np.any(parents[1:] >= np.arange(1, JOINTS)) or np.any(parents[1:] < 0):
             raise BodyModelError(f"{path.name}: its skeleton is not a tree in joint order")
+        faces = arrays["f"].astype(np.int64)
         return cls(
             v_template=arrays["v_template"].astype(np.float64),
             shapedirs=arrays["shapedirs"].astype(np.float64),
             j_regressor=np.asarray(arrays["J_regressor"], dtype=np.float64),
             parents=parents,
             weights=arrays["weights"].astype(np.float64),
-            faces=arrays["f"].astype(np.int64),
+            faces=faces,
             source=path.name,
+            **_face_landmarks(path, faces),
         )
+
+
+def _face_landmarks(path: Path, faces: NDArray[np.int64]) -> dict[str, Any]:
+    """The face landmarks' triangles and weights from the model file, or nothing if it has none.
+
+    The jaw line is one of 79 ``dynamic`` contours, one per degree the head is
+    turned; the first is the head straight on. A display needs no more.
+    """
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            static_faces, static_weights = data["lmk_faces_idx"], data["lmk_bary_coords"]
+            jaw_faces, jaw_weights = data["dynamic_lmk_faces_idx"][0], data["dynamic_lmk_bary_coords"][0]
+    except (KeyError, IndexError, OSError, ValueError):
+        return {}
+    triangles = np.concatenate([jaw_faces, static_faces]).astype(np.int64)
+    weights = np.concatenate([jaw_weights, static_weights]).astype(np.float64)
+    if triangles.shape != (68,) or weights.shape != (68, 3) or triangles.max(initial=0) >= len(faces):
+        return {}
+    return {"face_triangles": faces[triangles], "face_weights": weights}
 
 
 @dataclass(frozen=True)
@@ -314,6 +352,28 @@ def wholebody(model: BodyModel, posed: Posed) -> tuple[F64, NDArray[np.float32]]
     for k, (coco, _vertex) in enumerate(VERTEX_MAP):
         points[:, coco] = feet[:, k]
         scores[coco] = 1.0
+    return points, scores
+
+
+def display_points(model: BodyModel, posed: Posed) -> tuple[F64, NDArray[np.float32]]:
+    """``wholebody`` and the points it leaves out, to draw a skeleton on the mesh: the head, the
+    fingertips and the face's 68, all from the mesh's own vertices.
+
+    For the 3D panel only. The retarget reads ``wholebody``, which keeps to the
+    points SMPL-X has joints for (and the feet), and does not change with this.
+    """
+    points, scores = wholebody(model, posed)
+    at = _wholebody_index()
+    extra = {**HEAD_VERTICES, **FINGERTIP_VERTICES}
+    marks = skin(model, posed, np.array(list(extra.values())))
+    for k, name in enumerate(extra):
+        points[:, at[name]] = marks[:, k]
+        scores[at[name]] = 1.0
+    if model.face_triangles is not None and model.face_weights is not None:
+        corners = skin(model, posed, model.face_triangles.reshape(-1)).reshape(len(points), 68, 3, 3)
+        first = at["face_0"]
+        points[:, first : first + 68] = np.einsum("tlkc,lk->tlc", corners, model.face_weights)
+        scores[first : first + 68] = 1.0
     return points, scores
 
 

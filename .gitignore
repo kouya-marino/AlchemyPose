@@ -91,3 +91,4 @@ dmypy.json
 .history
 .DS_Store
 ._*
+/data_os/

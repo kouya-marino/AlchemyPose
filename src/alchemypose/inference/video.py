@@ -236,7 +236,8 @@ def cached_analysis(
     if use_cache:
         hit = load_cached(path, preset, det_interval)
         if hit is not None:
-            return hit, True
+            # Cached before still figures were numbered last, perhaps: put in today's order.
+            return replace(hit, frames=renumber_by_presence(hit.frames)), True
     result = analyse_video(
         engine_factory(), reader, det_interval=det_interval, on_frame=on_frame, should_stop=should_stop
     )

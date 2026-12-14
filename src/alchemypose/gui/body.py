@@ -12,6 +12,13 @@ difference between the two reconstructions, not the fit. The rotation is
 proper — a reflection would match a mirrored body just as well. With no 3D to
 fit to, the body faces the viewer as the skeleton does.
 
+The skeleton drawn with it is the body's own (``BodySource.skeleton``): the
+video's 3D is read a frame at a time and slips on hard frames — on a
+street-dance clip its shins ran 0.20-0.56 m and, with her arms overhead, it
+tilted them 29-42 degrees towards the camera, its face landing on the mesh's
+chest — while the fit keeps its bones. *Body → Skeleton from the body* turns
+it off to compare the two.
+
 Loading runs off the GUI thread and only emits, as everywhere here; a load
 superseded by another, or by the clip being closed, is dropped.
 """
@@ -77,6 +84,10 @@ class BodySource:
     to_view: F64             # the body's world -> the 3D panel's
     fit_miss_m: float | None  # the alignment's RMS miss, or None where there was no 3D to fit to
     fps: float
+    #: (T, 133, 3) and (133,): the points drawn as the skeleton on the mesh — ``points`` and the
+    #: head, fingertips and face from the mesh's own vertices (``body_model.display_points``).
+    display: F64 | None = None
+    display_scores: NDArray[np.float32] | None = None
 
     @property
     def count(self) -> int:
@@ -93,6 +104,16 @@ class BodySource:
         view[:, 1] += anchor[1]
         view[:, 2] -= float(view[:, 2].min())
         return view.astype(np.float32)
+
+
+    def skeleton(self, frame: int) -> NDArray[np.float32] | None:
+        """The skeleton on the mesh at clip frame ``frame``, in camera axes about the hips, as the
+        video's 3D is — so the 3D panel draws it, and places the mesh on it, the same way."""
+        if self.display is None or not 0 <= frame < len(self.display):
+            return None
+        hips = (self.points[frame, _L_HIP] + self.points[frame, _R_HIP]) / 2
+        view = (self.display[frame] - hips) @ self.to_view.T          # x right, y away, z up
+        return np.column_stack([view[:, 0], -view[:, 2], view[:, 1]]).astype(np.float32)
 
 
 #: What a fitted body for ``clip.mp4`` is called beside it, to be loaded with it.
@@ -120,6 +141,7 @@ def load_body(
     model = bm.BodyModel.load(model_path)
     posed = bm.pose(model, motion)
     points, _scores = bm.wholebody(model, posed)
+    display, display_scores = bm.display_points(model, posed)
     frames = bm.to_frames(model, motion)
     to_world = bm.facing_world(points)
     fitted = fit_rotation(points, [None if v is None else camera_to_view(v.astype(np.float32)).astype(np.float64)
@@ -127,7 +149,7 @@ def load_body(
     to_view, miss = (fitted[0], fitted[1]) if fitted is not None else (FACING_VIEWER @ to_world, None)
     return BodySource(
         path=motion_path, model=model, posed=posed, frames=frames, points=points, to_world=to_world,
-        to_view=to_view, fit_miss_m=miss, fps=motion.fps,
+        to_view=to_view, fit_miss_m=miss, fps=motion.fps, display=display, display_scores=display_scores,
     )
 
 

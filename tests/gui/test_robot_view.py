@@ -271,3 +271,28 @@ def test_the_lift_limit_box_retargets_once_it_has_settled(qtbot, reporter) -> No
         pass
     assert window.robot.max_lift == pytest.approx(0.25) and asked == [True], "one retarget, at the settled value"
     assert window.robot_view.lift_box.minimum() == 0.0, "0 keeps both soles on the floor"
+
+
+def test_a_clip_retargeted_once_comes_back_from_disk_the_second_time(qtbot, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from alchemypose.gui.robot import RobotController
+    from alchemypose.robot.retarget import Retargeter
+    from tests.unit.test_robot_retarget import _arm_clip
+
+    frames = _arm_clip([(0.0, 0.2, -1.0)] * 6 + [(0.0, 0.2, 1.0)] * 6)
+    solved: list[int] = []
+    real = Retargeter.retarget
+
+    def counted(self, *a, **k):  # type: ignore[no-untyped-def]
+        solved.append(1)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Retargeter, "retarget", counted)
+    shown = []
+    for _ in range(2):
+        controller = RobotController()
+        controller.robot = G1
+        controller.motion_ready.connect(lambda dance, _report: shown.append(dance))
+        controller.retarget(frames, 0)
+        qtbot.waitUntil(lambda c=controller: c.motion is not None, timeout=60000)
+    assert len(solved) == 1, "the second open read the retarget back"
+    assert np.array_equal(shown[0].q, shown[1].q)

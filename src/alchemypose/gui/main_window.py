@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -522,8 +523,25 @@ class MainWindow(QMainWindow):
             self.view3d.setVisible(wanted)
             self._share_width()
         if wanted:
-            self.view3d.set_geometry(build(result, self._effective_selection(), self._confidence_threshold))
+            self.view3d.set_geometry(build(self._result_3d(), self._effective_selection(), self._confidence_threshold))
         self._refresh_body()
+
+    def _result_3d(self) -> PoseResult | None:
+        """What the 3D panel draws: the frame on screen, the followed person's skeleton the body's own
+        when a body is shown and *Skeleton from the body* is on (``BodySource.skeleton``)."""
+        result = self._result
+        body = self._shown_body()
+        skeleton_action = getattr(self, "body_skeleton_action", None)
+        if (result is None or not result.frames or body is None or body.display_scores is None
+                or skeleton_action is None or not skeleton_action.isChecked() or not self.video.is_open):
+            return result
+        points = body.skeleton(self.video.frame_index)
+        track = self._robot_track()
+        people = list(result.frames[0].people)
+        if points is None or not 0 <= track < len(people):
+            return result
+        people[track] = replace(people[track], keypoints_3d=points, scores=body.display_scores)
+        return replace(result, frames=(replace(result.frames[0], people=tuple(people)),))
 
     def _shown_body(self) -> BodySource | None:
         show = getattr(self, "body_show_action", None)
@@ -540,7 +558,8 @@ class MainWindow(QMainWindow):
                 self.view3d.set_body(None)
             return
         frame = self.video.frame_index
-        anchor = hips_at(self._result, self._effective_selection(), self._confidence_threshold, self._robot_track())
+        anchor = hips_at(self._result_3d(), self._effective_selection(), self._confidence_threshold,
+                         self._robot_track())
         if (frame, anchor) == self._body_frame:
             return                      # a slowed timeline shows a clip frame many times over
         self._body_frame = (frame, anchor)
@@ -621,8 +640,6 @@ class MainWindow(QMainWindow):
             frames = self.video.smoothed_frames or result.frames
             self.robot.retarget(frames, self._robot_track())
         elif self._result is not None:
-            from dataclasses import replace
-
             frame = self._result.frames[0]
             tracked = replace(frame, people=tuple(replace(p, track_id=i) for i, p in enumerate(frame.people)))
             if any(p.keypoints_3d is not None for p in tracked.people):
@@ -740,16 +757,23 @@ class MainWindow(QMainWindow):
         self.body_follow_action.setCheckable(True)
         self.body_follow_action.setToolTip("Retarget the G1 from the fitted body instead of the video's 3D")
         self.body_follow_action.toggled.connect(lambda _on: self._retarget_current())
+        self.body_skeleton_action = QAction("Skeleton from the body", self)
+        self.body_skeleton_action.setCheckable(True)
+        self.body_skeleton_action.setChecked(True)
+        self.body_skeleton_action.setToolTip(
+            "Draw the skeleton on the body from the body itself, face and hands included; off: the video's own 3D"
+        )
+        self.body_skeleton_action.toggled.connect(lambda _on: self._refresh_3d())
         self.body_drop_action = QAction("Remove the body", self)
         self.body_drop_action.triggered.connect(self._drop_body)
-        for action in (self.body_fit_action, self.body_load_action, self.body_show_action, self.body_follow_action,
-                       self.body_drop_action):
+        for action in (self.body_fit_action, self.body_load_action, self.body_show_action, self.body_skeleton_action,
+                       self.body_follow_action, self.body_drop_action):
             menu.addAction(action)
         self._update_body_actions()
 
     def _update_body_actions(self) -> None:
         loaded = self.body.source is not None
-        for action in (self.body_follow_action, self.body_drop_action):
+        for action in (self.body_skeleton_action, self.body_follow_action, self.body_drop_action):
             action.setEnabled(loaded)
 
     def _load_body_beside(self) -> None:
