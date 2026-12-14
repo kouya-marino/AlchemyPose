@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.1.2 — the dancer, not the wall · 5.1.2 · 2026-12-14
+
+A painting on the wall is no longer a person to follow, a clip opened again shows its G1
+at once from a retarget kept on disk, the skeleton drawn with a fitted body is the body's
+own, face included, and the README opens on a dance.
+
 ### v5.1.1 — one more way round · 5.1.1 · 2026-12-11
 
 Hands stuck on either side of each other get a last resort — longer steps, checked all

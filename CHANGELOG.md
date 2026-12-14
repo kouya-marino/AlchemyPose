@@ -9,6 +9,43 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.1.2] — 2026-12-14
+
+The dancer, not the wall; the G1 at once on a second open; the skeleton on the body.
+
+### Added
+
+- **Still figures are left out.** A face painted on a wall, a poster or a statue is found
+  as a person and is in every frame, so it could take a chip, or even be **P1** and be
+  what the G1 followed. A track whose body keypoints stay within `STILL_SPREAD` (8%) of
+  its height in the picture for the whole clip is now numbered after everyone who moves,
+  gets no chip and is never followed; the JSON export lists it under `still_tracks`. On
+  every clip analysed so far only the mural on the new demo clip is caught: dancers move
+  15–44% of their height, the mural 4–5%. The only person in a clip is never still, and a
+  panning camera keeps a painting's chip, as before. Cached analyses are reordered as they
+  are read.
+- **Retargets are kept on disk** (`robot/cache.py`, `retargets/` in the cache folder),
+  keyed on a hash of exactly what the retarget reads: the person's keypoints on every
+  frame, the body's world rotation, lift, hand gap, joints and version. The same clip
+  opened again shows its G1 in seconds: 10 s instead of 215 for a 526-frame clip on a
+  CPU. The dance and its dense path are kept, before timing; plain `.npz`, no pickle,
+  written atomically, an unreadable file a miss. Read back, the motion and its
+  BeyondMimic export are identical to a fresh one, array for array.
+- **The skeleton drawn with a fitted body is the body's own**, with the head, the
+  fingertips and the face's 68 points from the mesh (`body_model.display_points`, the
+  landmarks from the model file). The video's 3D slips on hard frames, and the skeleton's
+  face could sit on the mesh's chest; *Body → Skeleton from the body* turns it off. The
+  retarget reads the same points as before.
+- **The README opens on a dance**: one street-dance clip from Mixkit, from its keypoints
+  to its fitted body to the G1, as pictures and a GIF, and a second dancer. The clips are
+  not in the repository.
+
+### Measured
+
+The demo clip (526 frames) retargeted from its GVHMR body: slowed to 85.8 s from 21.9 s
+at 3 rad/s, 2.5 cm median miss, no unresolved crossing; from its video's own 3D, 232.9 s
+and six crossings.
+
 ## [5.1.1] — 2026-12-11
 
 One more way round for hands that could not get past each other.
