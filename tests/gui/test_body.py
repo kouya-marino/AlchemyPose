@@ -232,7 +232,8 @@ def test_a_body_fitted_with_gvhmr_is_loaded_when_done(  # type: ignore[no-untype
     monkeypatch.setattr(gvhmr, "find_install", lambda folder=None: gvhmr.Install(tmp_path, Path(sys.executable)))
     monkeypatch.setattr(gvhmr.Install, "missing", lambda self: [])
 
-    def fake_fit(video, out=None, install=None, moving_camera=False, on_stage=None, cancel=None, on_line=None):  # type: ignore[no-untyped-def]
+    def fake_fit(video, out=None, install=None, moving_camera=False, on_stage=None, cancel=None, on_line=None,  # type: ignore[no-untyped-def]
+                 **_more):
         for i, name in enumerate(gvhmr.STAGES, 1):
             on_stage(gvhmr.Stage(i, len(gvhmr.STAGES), name))
         return write_motion(gvhmr.beside(video), frames=12, fps=12.0)
@@ -262,7 +263,7 @@ def test_a_stopped_fit_reports_nothing_more(qtbot, monkeypatch, tmp_path) -> Non
     release = threading.Event()
 
     def slow_fit(video, out=None, install=None, moving_camera=False, on_stage=None, cancel=None, on_line=None,  # type: ignore[no-untyped-def]
-                 images_on_cpu=None):
+                 **_more):
         release.wait(5)
         on_stage(gvhmr.Stage(4, 7, "features"))                     # arrives after Stop
         return tmp_path / "x.smplx.npz"
@@ -280,3 +281,73 @@ def test_a_stopped_fit_reports_nothing_more(qtbot, monkeypatch, tmp_path) -> Non
     qtbot.waitUntil(lambda: not fitter.stopping, timeout=5000)
     qtbot.wait(50)
     assert heard == []
+
+
+def test_a_folder_is_fitted_one_video_after_another_skipping_those_with_a_body(  # type: ignore[no-untyped-def]
+    qtbot, window, tmp_path, monkeypatch
+) -> None:
+    from alchemypose.inference import gvhmr
+
+    monkeypatch.setenv("ALCHEMYPOSE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(gvhmr, "find_install", lambda folder=None: gvhmr.Install(tmp_path, Path(sys.executable)))
+    monkeypatch.setattr(gvhmr.Install, "missing", lambda self: [])
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4"):
+        (clips / name).write_bytes(b"")
+    (clips / "notes.txt").write_text("not a video")
+    write_motion(clips / "b.smplx.npz", frames=12, fps=12.0)              # b has its body already
+    fitted: list[str] = []
+    notes: list[str] = []
+
+    def fake_fit(video, out=None, install=None, on_stage=None, cancel=None, on_note=None, **_more):  # type: ignore[no-untyped-def]
+        fitted.append(video.name)
+        on_note(f"note for {video.name}")
+        on_stage(gvhmr.Stage(1, len(gvhmr.STAGES), "copy"))
+        if video.name == "c.mp4":
+            raise gvhmr.GvhmrError("GVHMR failed (exit 1): boom")
+        return write_motion(gvhmr.beside(video), frames=12, fps=12.0)
+
+    monkeypatch.setattr(gvhmr, "fit", fake_fit)
+    window.fitter.noted.connect(notes.append)
+    window.fit_folder_prompt = lambda _parent: clips
+    window._fit_folder()
+    assert window.body_fit_folder_action.text() == "Stop fitting the bodies"
+    qtbot.waitUntil(lambda: "Bodies fitted" in window.status, timeout=10000)
+    assert fitted == ["a.mp4", "c.mp4", "d.mp4"]
+    assert window.status == "Bodies fitted: 2 fitted, 1 had one already, 1 failed."
+    assert (clips / "a.smplx.npz").exists() and (clips / "d.smplx.npz").exists()
+    assert notes == ["note for a.mp4", "note for c.mp4", "note for d.mp4"]
+    assert window.body_fit_folder_action.text().startswith("Fit bodies")
+    window._fit_folder()                                                   # again: only the one that failed
+    qtbot.waitUntil(lambda: "Bodies fitted" in window.status, timeout=10000)
+    assert fitted[3:] == ["c.mp4"] and window.status == "Bodies fitted: 0 fitted, 3 had one already, 1 failed."
+
+
+def test_stopping_a_folder_fit_starts_no_more(qtbot, window, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+
+    from alchemypose.inference import gvhmr
+
+    monkeypatch.setenv("ALCHEMYPOSE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(gvhmr, "find_install", lambda folder=None: gvhmr.Install(tmp_path, Path(sys.executable)))
+    monkeypatch.setattr(gvhmr.Install, "missing", lambda self: [])
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4"):
+        (clips / name).write_bytes(b"")
+    started: list[str] = []
+
+    def held_fit(video, cancel=None, **_more):  # type: ignore[no-untyped-def]
+        started.append(video.name)
+        cancel.wait(5)
+        raise gvhmr.GvhmrError("stopped")
+
+    monkeypatch.setattr(gvhmr, "fit", held_fit)
+    window.fit_folder_prompt = lambda _parent: clips
+    window._fit_folder()
+    qtbot.waitUntil(lambda: started == ["a.mp4"], timeout=5000)
+    window._fit_folder()                                                   # the same item stops it
+    assert "2 more were not started" in window.status
+    qtbot.waitUntil(lambda: not window.fitter.stopping, timeout=5000)
+    qtbot.wait(100)
+    assert started == ["a.mp4"]

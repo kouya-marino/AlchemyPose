@@ -249,7 +249,10 @@ and is never the person the G1 follows; the JSON export lists its id under
 `still_tracks`, and its keypoints stay in the data. On the clips to hand the dancers'
 joints range 15–44% of their height (the Awa Odori women, the calmest dance, 15%) and a
 painted face 4–5%. The only person in a clip is never counted still, however still they
-stand, and a camera that pans moves a painting too, so then it keeps its chip as before.
+stand. A slight pan does not hide it — on a second clip of the same court, the camera
+drifting so that the mural moves 10% of its height, its keypoints still span 5% and it is
+still left out — but a camera that pans further moves a painting too, and then it keeps
+its chip as before.
 An analysis cached by an earlier version is put in this order as it is read.
 
 `Space` plays and pauses, `←` / `→` step a frame, and the slider *is* the frame
@@ -734,6 +737,9 @@ $ alchemypose fit-body clips/                # every video in the folder; ones w
 
 or, in the window, *Body → Fit a body to this clip with GVHMR…*, which runs in the
 background with a progress bar (the same item stops it) and loads the body when done.
+*Since 5.1.3*, *Body → Fit bodies to every video in a folder…* does the same for each
+video in a folder that has no body beside it yet, one after another, and says at the end
+how many it fitted, skipped and could not fit; the same item stops the rest.
 GVHMR is not part of this package and is never installed by it: its licence allows
 educational, research and non-profit use only, and it needs your own SMPL and SMPL-X
 models. Install it yourself, in its own environment, and AlchemyPose runs it there as a
@@ -758,8 +764,13 @@ clip of any length (on an RTX 4070 laptop: a 1616-frame clip in 4 minutes, a 409
 one in 10, peaking at 3.1 GB); with
 less — another program training on it, say — its two large image models (ViTPose-H and
 HMR2's ViT-H) run on the CPU instead and the rest on what the GPU has left, capped so
-that if anything runs short it is the fit, not the other program; below 1.2 GB it does
-not start, and says which program holds the GPU. All of this is checked with
+that if anything runs short it is the fit, not the other program. *Since 5.1.3*, below
+1.2 GB all of GVHMR runs on the CPU with the GPU hidden from it (`CUDA_VISIBLE_DEVICES`
+empty), so nothing it does can reach the other program's memory, and the status says
+which program holds the GPU; `fit-body --cpu` asks for this on any machine, with or
+without an NVIDIA GPU. It is several times slower — about 9 s a frame on a 28-core
+laptop CPU that a training run was also using (a 326-frame clip in 49 minutes) — but it
+runs. (5.1.2 refused below 1.2 GB.) All of this is checked with
 `nvidia-smi` before GVHMR touches the GPU. GVHMR's world is y up; the body is turned z up,
 as PromptHMR's are, so everything above reads it the same way. The camera is taken as
 still (`--moving-camera` estimates its turn). Each video's intermediate steps are kept

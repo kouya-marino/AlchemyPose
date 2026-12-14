@@ -778,14 +778,20 @@ def fit_body(
         "Default: a still camera, as dance videos mostly are.",
     ),
     force: bool = typer.Option(False, "--force", help="Replace a body already beside a video."),
+    cpu: bool = typer.Option(
+        False, "--cpu", help="Run all of GVHMR on the CPU, the GPU untouched (several times slower). Default: "
+        "the CPU only when the GPU has less than 1.2 GB free.",
+    ),
 ) -> None:
     """Fit an SMPL-X body to videos with your own GVHMR install (research use only; not shipped here).
 
     Each body is written beside its video, so 'alchemypose retarget' of the
-    .smplx.npz and the window's Body menu use it. Needs a CUDA GPU: with
-    less than 3.8 GB free the image models run on the CPU (slower). A video
-    that already has a body is skipped (--force to redo it); one that fails is
-    reported and the rest carry on.
+    .smplx.npz and the window's Body menu use it. On a CUDA GPU with 3.8 GB
+    free it runs there whole; with less, the image models run on the CPU;
+    below 1.2 GB all of it runs on the CPU, the GPU hidden from it (about 9 s a
+    frame), as --cpu asks for on any machine. A video that already has a body is
+    skipped (--force to redo it); one that fails is reported and the rest
+    carry on.
     """
     from alchemypose.inference import gvhmr as gv
     from alchemypose.media.video import is_video_path
@@ -831,7 +837,8 @@ def fit_body(
 
         typer.echo(f"{head}: fitting with GVHMR at {install.folder}", err=True)
         try:
-            written = gv.fit(video, target, install, moving_camera=moving_camera, on_stage=stage)
+            written = gv.fit(video, target, install, moving_camera=moving_camera, on_stage=stage,
+                             cpu=True if cpu else None, on_note=lambda m: typer.echo(f"  {m}", err=True))
         except gv.GvhmrError as exc:
             if len(videos) == 1:
                 raise _fail(str(exc)) from exc

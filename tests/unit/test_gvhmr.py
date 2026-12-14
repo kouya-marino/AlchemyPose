@@ -113,7 +113,8 @@ _WRITES_A_BODY = """
     import numpy as np
     p = argparse.ArgumentParser(); p.add_argument("--video"); p.add_argument("--out"); p.add_argument("--work")
     p.add_argument("--moving-camera", action="store_true"); p.add_argument("--min-free-gb")
-    p.add_argument("--images-on-cpu", action="store_true"); a = p.parse_args()
+    p.add_argument("--images-on-cpu", action="store_true"); p.add_argument("--cpu", action="store_true")
+    a = p.parse_args()
     for i, name in enumerate(["copy", "person", "2d pose", "features", "camera", "body", "save"], 1):
         print(f"@@stage {i} 7 {name}", flush=True)
     print("some GVHMR chatter", flush=True)
@@ -238,9 +239,50 @@ def test_a_gpu_too_full_is_refused_before_gvhmr_touches_it_and_names_who_holds_i
     monkeypatch.setattr(gv, "gpu_users", lambda: "train.py (pid 7) 5.9 GB")
     started: list[object] = []
     monkeypatch.setattr(gv.subprocess, "Popen", lambda *a, **k: started.append(a))
-    with pytest.raises(gv.GvhmrError, match=r"only 0.9 GB of the GPU's 8.0 GB is free.*train.py \(pid 7\)"):
-        gv.fit(video, install=install)
+    with pytest.raises(gv.GvhmrError, match=r"only 0.90 GB of the GPU's 8.0 GB is free.*--cpu.*train.py \(pid 7\)"):
+        gv.fit(video, install=install, cpu=False)
     assert not started, "nothing was started"
+
+
+def test_with_the_gpu_full_all_of_gvhmr_runs_on_the_cpu_with_the_gpu_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _fake_install(tmp_path / "GVHMR", _WRITES_A_BODY, monkeypatch)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"")
+    monkeypatch.setattr(gv, "gpu_memory_gb", lambda: (1.17, 8.0))
+    monkeypatch.setattr(gv, "gpu_users", lambda: "train.py (pid 7) 6.2 GB")
+    runs: list[tuple[list[str], dict[str, str]]] = []
+    real = gv.subprocess.Popen
+
+    def popen(command: list[str], **kwargs: object) -> object:
+        runs.append((command, kwargs["env"]))  # type: ignore[arg-type]
+        return real(command, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(gv.subprocess, "Popen", popen)
+    notes: list[str] = []
+    assert gv.fit(video, install=install, on_note=notes.append).exists()
+    command, env = runs[0]
+    assert "--cpu" in command and "--images-on-cpu" not in command
+    assert env["CUDA_VISIBLE_DEVICES"] == "", "the GPU hidden from it: nothing can reach the other program's"
+    assert notes == ["only 1.17 GB of the GPU is free (using it: train.py (pid 7) 6.2 GB): all of GVHMR runs on "
+                     "the CPU, the GPU untouched (several times slower)"]
+
+
+def test_cpu_is_also_asked_for_by_name_on_any_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install = _fake_install(tmp_path / "GVHMR", _WRITES_A_BODY, monkeypatch)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"")
+    monkeypatch.setattr(gv, "gpu_memory_gb", lambda: (7.5, 8.0))
+    commands: list[list[str]] = []
+    real = gv.subprocess.Popen
+    monkeypatch.setattr(gv.subprocess, "Popen",
+                        lambda command, **k: (commands.append(command), real(command, **k))[1])
+    from alchemypose.cli import app
+
+    result = CliRunner().invoke(app, ["fit-body", str(video), "--gvhmr", str(install.folder), "--cpu"])
+    assert result.exit_code == 0, result.output
+    assert "--cpu" in commands[0]
 
 
 def test_a_failure_the_runner_explains_is_reported_in_its_words(

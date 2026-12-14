@@ -140,13 +140,17 @@ def fit(
     cancel: threading.Event | None = None,
     on_line: Callable[[str], None] | None = None,
     images_on_cpu: bool | None = None,
+    cpu: bool | None = None,
+    on_note: Callable[[str], None] | None = None,
 ) -> Path:
     """Fit a body to ``video`` with GVHMR and save it (default: beside the video). Returns the path.
 
     Raises ``GvhmrError`` when there is no usable install, the run fails, or
     ``cancel`` is set (the process is stopped; nothing is written).
     ``images_on_cpu``: ``None`` decides from the GPU memory free (see
-    ``LOW_FREE_GB``); ``on_line`` hears which.
+    ``LOW_FREE_GB``); ``on_note`` (else ``on_line``) hears which. ``cpu``: run all of it on the
+    CPU with the GPU hidden; ``None`` does so when ``nvidia-smi`` says the GPU
+    has less than ``LOW_FREE_GB`` free, ``False`` refuses then.
     """
     opened = Path(video).absolute()        # where the user put it (a link, say): the body goes beside that
     video = opened.resolve()
@@ -164,10 +168,20 @@ def fit(
     out = Path(out).absolute() if out is not None else beside(opened)
     work = _work_for(video, moving_camera)
     memory = gpu_memory_gb()
+    tell = on_note or on_line
+    if cpu is None:
+        cpu = memory is not None and memory[0] < LOW_FREE_GB
+        if cpu and memory is not None and tell is not None:
+            users = gpu_users()
+            tell(f"only {memory[0]:.2f} GB of the GPU is free" + (f" (using it: {users})" if users else "")
+                 + ": all of GVHMR runs on the CPU, the GPU untouched (several times slower)")
+    if cpu:
+        return _run(install, video, out, work, ["--cpu", "--min-free-gb", "0"], {"CUDA_VISIBLE_DEVICES": ""},
+                    moving_camera, on_stage, cancel, on_line)
     if images_on_cpu is None:
         images_on_cpu = memory is not None and LOW_FREE_GB <= memory[0] < MIN_FREE_GB
-        if images_on_cpu and memory is not None and on_line is not None:
-            on_line(f"only {memory[0]:.1f} GB of the GPU is free: the image models run on the CPU (slower)")
+        if images_on_cpu and memory is not None and tell is not None:
+            tell(f"only {memory[0]:.2f} GB of the GPU is free: the image models run on the CPU (slower)")
     need = LOW_FREE_GB if images_on_cpu else MIN_FREE_GB
     if memory is not None and memory[0] < need:
         # Checked here, from nvidia-smi, before GVHMR touches the GPU at all:
@@ -175,19 +189,27 @@ def fit(
         # program that has the GPU nearly full into running out.
         users = gpu_users()
         raise GvhmrError(
-            f"only {memory[0]:.1f} GB of the GPU's {memory[1]:.1f} GB is free, and GVHMR needs about "
-            f"{need:.1f} GB; close other programs using it and try again"
+            f"only {memory[0]:.2f} GB of the GPU's {memory[1]:.1f} GB is free, and GVHMR needs about "
+            f"{need:.1f} GB; close other programs using it, or fit on the CPU (--cpu), and try again"
             + (f" (using it now: {users})" if users else "")
         )
-    command = [str(install.python), str(RUNNER), "--video", str(video), "--out", str(out),
-               "--work", str(work), "--min-free-gb", str(need)]
-    if images_on_cpu:
-        command.append("--images-on-cpu")
+    extra = ["--min-free-gb", str(need)] + (["--images-on-cpu"] if images_on_cpu else [])
+    return _run(install, video, out, work, extra, {}, moving_camera, on_stage, cancel, on_line)
+
+
+def _run(
+    install: Install, video: Path, out: Path, work: Path, extra: list[str], env: dict[str, str],
+    moving_camera: bool, on_stage: Callable[[Stage], None] | None, cancel: threading.Event | None,
+    on_line: Callable[[str], None] | None,
+) -> Path:
+    """Run the runner in GVHMR's own Python and follow its protocol; the body's path, or ``GvhmrError``."""
+    command = [str(install.python), str(RUNNER), "--video", str(video), "--out", str(out), "--work", str(work),
+               *extra]
     if moving_camera:
         command.append("--moving-camera")
     process = subprocess.Popen(
         command, cwd=install.folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        env={**os.environ, "PYTHONUNBUFFERED": "1", **env},
     )
     if cancel is not None:
         def watch() -> None:
