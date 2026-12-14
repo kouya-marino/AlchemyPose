@@ -88,14 +88,21 @@ class BodySource:
     #: head, fingertips and face from the mesh's own vertices (``body_model.display_points``).
     display: F64 | None = None
     display_scores: NDArray[np.float32] | None = None
+    #: (T,) the frames the fitter saw the person in (``None``: all), and the runs it did not.
+    tracked: NDArray[np.bool_] | None = None
+    lost: list[tuple[int, int]] | None = None
+
+    def seen(self, frame: int) -> bool:
+        return 0 <= frame < self.count and (self.tracked is None or bool(self.tracked[frame]))
 
     @property
     def count(self) -> int:
         return len(self.frames)
 
     def mesh(self, frame: int, anchor: tuple[float, float] = (0.0, 0.0)) -> NDArray[np.float32] | None:
-        """The mesh at clip frame ``frame``, in panel axes: hips over ``anchor``, lowest point on the floor."""
-        if not 0 <= frame < self.count:
+        """The mesh at clip frame ``frame``, in panel axes: hips over ``anchor``, lowest point on the floor
+        (``None`` where the fitter did not see the person: what it fitted there is not them)."""
+        if not self.seen(frame):
             return None
         vertices = bm.skin_frame(self.model, self.posed, frame)
         hips = (self.points[frame, _L_HIP] + self.points[frame, _R_HIP]) / 2
@@ -109,7 +116,7 @@ class BodySource:
     def skeleton(self, frame: int) -> NDArray[np.float32] | None:
         """The skeleton on the mesh at clip frame ``frame``, in camera axes about the hips, as the
         video's 3D is — so the 3D panel draws it, and places the mesh on it, the same way."""
-        if self.display is None or not 0 <= frame < len(self.display):
+        if self.display is None or not self.seen(frame):
             return None
         hips = (self.points[frame, _L_HIP] + self.points[frame, _R_HIP]) / 2
         view = (self.display[frame] - hips) @ self.to_view.T          # x right, y away, z up
@@ -143,13 +150,18 @@ def load_body(
     points, _scores = bm.wholebody(model, posed)
     display, display_scores = bm.display_points(model, posed)
     frames = bm.to_frames(model, motion)
-    to_world = bm.facing_world(points)
-    fitted = fit_rotation(points, [None if v is None else camera_to_view(v.astype(np.float32)).astype(np.float64)
-                                   for v in video])
+    to_world = bm.facing_world(points, motion.tracked)
+    seen = motion.tracked
+    fitted = fit_rotation(points, [
+        None if v is None or (seen is not None and t < len(seen) and not seen[t])
+        else camera_to_view(v.astype(np.float32)).astype(np.float64)
+        for t, v in enumerate(video)
+    ])
     to_view, miss = (fitted[0], fitted[1]) if fitted is not None else (FACING_VIEWER @ to_world, None)
     return BodySource(
         path=motion_path, model=model, posed=posed, frames=frames, points=points, to_world=to_world,
         to_view=to_view, fit_miss_m=miss, fps=motion.fps, display=display, display_scores=display_scores,
+        tracked=seen, lost=motion.lost_spans(),
     )
 
 

@@ -1029,7 +1029,11 @@ class MainWindow(QMainWindow):
             self.body_follow_action.setChecked(True)
             self.body_follow_action.blockSignals(False)
             how += ", G1 follows it"
-        self.set_status(f"Body · {source.path.name}{how} · {fit}{length}")
+        lost = "".join(
+            f" · the fit lost the dancer at {a / source.fps:.1f}–{(b + 1) / source.fps:.1f} s: left out"
+            for a, b in (source.lost or [])
+        )
+        self.set_status(f"Body · {source.path.name}{how} · {fit}{length}{lost}")
         self._body_frame = None
         self._refresh_3d()
         if self.body_follow_action.isChecked():

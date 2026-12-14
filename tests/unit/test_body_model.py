@@ -216,6 +216,49 @@ def test_the_cli_retargets_an_smplx_motion_with_the_users_model(
     assert refused.exit_code != 0 and "--body-model" in refused.output
 
 
+def test_frames_the_fitter_lost_have_no_person_and_are_read_as_spans(model: bm.BodyModel, tmp_path: Path) -> None:
+    tracked = np.ones(30, dtype=bool)
+    tracked[24:] = False
+    motion = bm.BodyMotion.load(write_motion(tmp_path / "m.npz", tracked=tracked))
+    assert motion.lost_spans() == [(24, 29)]
+    frames = bm.to_frames(model, motion)
+    assert [len(f.people) for f in frames] == [1] * 24 + [0] * 6
+    assert motion.everywhere().lost_spans() == [] and all(f.people for f in bm.to_frames(model, motion.everywhere()))
+    never = bm.BodyMotion.load(write_motion(tmp_path / "n.npz", tracked=np.zeros(30, dtype=bool)))
+    assert never.tracked is None, "a fit that never saw anyone is not trusted to say so"
+    wrong = bm.BodyMotion.load(write_motion(tmp_path / "w.npz", tracked=np.ones(7, dtype=bool)))
+    assert wrong.tracked is None
+
+
+def test_the_cli_leaves_out_what_the_fitter_lost_unless_asked_and_takes_a_range(
+    model: bm.BodyModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alchemypose.robot import assets
+
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "unitree_g1"
+    monkeypatch.setattr(assets, "ensure_g1", lambda progress=None: fixtures)
+    tracked = np.ones(40, dtype=bool)
+    tracked[30:] = False
+    motion = write_motion(tmp_path / "dance.npz", frames=40, tracked=tracked)
+    runner = CliRunner()
+
+    def frames(*extra: str) -> tuple[int, str]:
+        out = tmp_path / "g1.npz"
+        result = runner.invoke(app, ["retarget", str(motion), "--body-model", str(tmp_path), "--npz", str(out),
+                                     "--no-stand", *extra])
+        assert result.exit_code == 0, result.output
+        return int(round(np.load(out)["clip_time"].max() * 30)) + 1, result.output
+
+    cut, said = frames()
+    assert cut == 30 and "lost the dancer at 1.00–1.33 s" in said
+    assert frames("--whole-clip")[0] == 40
+    ranged, said = frames("--start", "0.2", "--end", "0.6")
+    assert ranged == 13 and "Using 0.20–0.60 s" in said
+    refused = runner.invoke(app, ["retarget", str(motion), "--body-model", str(tmp_path), "--npz",
+                                  str(tmp_path / "x.npz"), "--start", "1", "--end", "1"])
+    assert refused.exit_code != 0 and "must come after" in refused.output
+
+
 _REAL = os.environ.get("ALCHEMYPOSE_SMPLX_MODEL")
 
 

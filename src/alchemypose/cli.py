@@ -473,6 +473,16 @@ def retarget(
     run_check: bool = typer.Option(
         False, "--check", help="Play the result through Unitree's MuJoCo model (sim extra)."
     ),
+    start: float | None = typer.Option(
+        None, "--start", min=0.0, help="Use the clip from this second (e.g. after an intro). Default: its start.",
+    ),
+    end: float | None = typer.Option(
+        None, "--end", min=0.0, help="Use the clip up to this second (e.g. before an outro). Default: its end.",
+    ),
+    whole_clip: bool = typer.Option(
+        False, "--whole-clip", help="Keep the frames a fitted body's fitter lost the dancer in (default: left out, "
+        "like frames with no person).",
+    ),
     use_cache: bool = typer.Option(True, "--cache/--no-cache", help="Reuse an earlier 3D analysis of the same file."),
     det_interval: int = typer.Option(
         1, "--det-interval", min=1,
@@ -542,6 +552,8 @@ def retarget(
                 "--beyondmimic needs --training-urdf: the URDF the policy is trained on "
                 "(or ALCHEMYPOSE_TRAINING_URDF, or choose it once in the window: Export → Training URDF…)."
             )
+    if start is not None and end is not None and end <= start:
+        raise _fail(f"--end ({end:g} s) must come after --start ({start:g} s).")
     npz_out = _checked_output(npz_out, "--npz")
     csv_out = _checked_output(csv_out, "--csv")
     bm_out = _checked_output(bm_out, "--beyondmimic")
@@ -571,9 +583,18 @@ def retarget(
             # smooth: no keypoint smoothing, and no estimate of which way is up;
             # only turned so that it faces forward, as a video's dancer does.
             fitted = BodyMotion.load(path)
-            frames, fps = to_frames(BodyModel.load(body_model), fitted), fitted.fps
-            points = np.stack([np.asarray(f.people[0].keypoints_3d, dtype=np.float64) for f in frames])
-            to_world: np.ndarray | None = facing_world(points)
+            if whole_clip:
+                fitted = fitted.everywhere()
+            for a, b in fitted.lost_spans():
+                typer.echo(f"The fit lost the dancer at {a / fitted.fps:.2f}–{(b + 1) / fitted.fps:.2f} s "
+                           f"(frames {a}–{b}; an outro, a cut, the dancer leaving): left out, as frames with "
+                           "no person are; --whole-clip keeps them", err=True)
+            model = BodyModel.load(body_model)
+            frames, fps = to_frames(model, fitted), fitted.fps
+            from alchemypose.core.body_model import pose, wholebody
+
+            points = wholebody(model, pose(model, fitted))[0]
+            to_world: np.ndarray | None = facing_world(points, fitted.tracked)
         else:
             reader = open_video(path)
             try:
@@ -586,6 +607,17 @@ def retarget(
             finally:
                 reader.close()
             frames, to_world = smooth_frames(result.frames, fps), None
+        if start is not None or end is not None:
+            from dataclasses import replace as _replace
+
+            lo, hi = start if start is not None else 0.0, end if end is not None else float("inf")
+            frames = tuple(f if lo <= (f.timestamp_s or f.frame_index / fps) <= hi else _replace(f, people=())
+                           for f in frames)
+            kept = [f for f in frames if f.people]
+            if not kept:
+                raise _fail(f"no frame with the person between {lo:g} s and {end if end is not None else 'the end'}.")
+            typer.echo(f"Using {kept[0].timestamp_s:.2f}–{kept[-1].timestamp_s:.2f} s of the clip "
+                       "(--start/--end)", err=True)
         robot_dir = assets.ensure_g1()
         robot = load_urdf(robot_dir / assets.URDF)
         retargeter = Retargeter(robot, hands=hands, max_lift=max_lift / 100.0, hand_gap=hand_gap / 100.0)

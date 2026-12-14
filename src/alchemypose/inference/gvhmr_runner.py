@@ -202,6 +202,38 @@ def to_alchemypose(params: dict[str, np.ndarray], fps: float, pelvis_of: object)
     }
 
 
+def tracked_frames(boxes: np.ndarray) -> np.ndarray:
+    """``(T,)`` whether GVHMR saw its person in each frame, from its per-frame boxes ``(T, 4)``.
+
+    GVHMR follows the one person it tracked longest; before that track starts
+    and after it ends it holds the box still — the same numbers to the last
+    digit, frame after frame, which no detected person ever gives. Those held
+    frames are the ones it did not see (on a tutorial's outro, a grid of tiny
+    dancers, from 118 s to the end; the last 11 frames of a clip the dancer
+    walks out of). A box that only repeats once or twice is left alone.
+    """
+    boxes = np.asarray(boxes, dtype=np.float64).reshape(len(boxes), -1)
+    tracked = np.ones(len(boxes), dtype=bool)
+    if len(boxes) < 2:
+        return tracked
+    same = np.all(boxes[1:] == boxes[:-1], axis=1)          # frame i + 1 repeats frame i
+    i = 0
+    while i < len(same):
+        if not same[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(same) and same[j]:
+            j += 1
+        if j - i >= 2:                                      # three or more identical boxes in a row
+            if i == 0:
+                tracked[: j] = False                        # held back from the first sighting at frame j
+            else:
+                tracked[i + 1 : j + 1] = False              # held on from the last sighting at frame i
+        i = j
+    return tracked
+
+
 def _video_fps(path: Path) -> float:
     import cv2
 
@@ -360,6 +392,8 @@ def _run(args: argparse.Namespace) -> int:
     params = {k: v.numpy() for k, v in pred["smpl_params_global"].items()}
     smplx_model = Path("inputs/checkpoints/body_models/smplx/SMPLX_NEUTRAL.npz")
     arrays = to_alchemypose(params, _video_fps(video), lambda betas: rest_pelvis(smplx_model, betas))
+    boxes = torch.load(cfg.paths.bbx, map_location="cpu")["bbx_xyxy"]
+    arrays["tracked"] = tracked_frames(boxes.numpy() if hasattr(boxes, "numpy") else np.asarray(boxes))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     partial = args.out.with_name(args.out.name + ".partial.npz")
     np.savez(partial, **arrays)  # type: ignore[arg-type]

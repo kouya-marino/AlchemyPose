@@ -594,9 +594,10 @@ stretch still stuck after every retry, whose straight line really does pass thro
 gets one more way round: steps up to 0.5 rad (`CROSSING_JUMP_LAST_RAD`) where 0.2 was the
 rule, each checked all along rather than at its middle, the hands opened to either side
 — the speed limit slows the robot through a long step, which is better than a hand
-through the other. It freed the only crossing of the men's clip fitted by GVHMR (the
-arms swapping at 52.8 s, 5 cm deep) and one of Catch Catch's sixteen; the file names
-those moments (`crossing_long_steps_s`), and everything it does not touch is as it was.
+through the other. It freed one of Catch Catch's sixteen, and the file names those
+moments (`crossing_long_steps_s`); everything it does not touch is as it was. (It also
+freed the men's clip's GVHMR crossing at 52.8 s — which 5.1.4 found to be in frames GVHMR
+had lost the dancer in, now left out altogether.)
 
 `--loops 3` performs the dance three times: a window of it whose end matches its start
 best (in pose and velocity, at least 30% of the dance) is repeated, cross-faded over
@@ -781,13 +782,32 @@ models on the CPU: the Awa Odori women's clip (1032 frames) took 49 minutes and 
 *Catch Catch* (845) 40, the GPU's share peaking at 0.55 GB, the training never short.
 Catch Catch is where a fitted body pays most: retargeted from it, the G1 is slowed 2.44×
 instead of 7.04×, 3 in-between crossings stay unresolved instead of 15, and 60 frames
-touch in MuJoCo instead of 173. On the men's clip the GVHMR body covers all 1272 frames
-(PromptHMR's 1257) and is closer to the video's own 3D (16.8 cm against 19.8 RMS). On the women's clip GVHMR's body and PromptHMR's are
+touch in MuJoCo instead of 173. On the men's clip the GVHMR body has all 1272 frames
+(PromptHMR's 1257), of which GVHMR saw the dancer in 1261, and is closer to the video's
+own 3D (16.8 cm against 19.8 RMS). On the women's clip GVHMR's body and PromptHMR's are
 equally close to the video's own 3D (17.8 and 16.5 cm RMS after one rotation) and
 retarget alike (1.1 and 1.3 cm median miss); GVHMR's floor is flatter (4.5° against
 13.6°), PromptHMR's hands come closer where hers meet overhead (19 cm apart, median,
 against 31), and GVHMR's feet drift up 3 mm a second, which the retarget, putting the
 sole on the floor each frame, does not see.
+
+*Since 5.1.4* a body records which frames GVHMR saw the dancer in (`tracked`). GVHMR
+follows the one person it tracked longest, and before that track starts and after it ends
+it holds the box still — to the last digit, frame after frame, which no detected person
+gives — while it goes on fitting a body to whatever is in it. On LE SSERAFIM's *BOOMPALA*
+tutorial that is the outro, from 118.1 s: four tiny dancers in a grid under a banner, and
+a body with wrists turning 1.3 rad in a frame. Those frames are now left out of the
+retarget, as video frames with no person always were: at either end of the clip they are
+cut from the export, and between frames that were seen they are filled in. *BOOMPALA*
+went from 12 unresolved crossings to none, and from slowed 2.14× to 1.19×; the Awa Odori
+men's clip, which ends with 11 such frames, from 2.47× to 1.85×, no crossing either way.
+`retarget` and the window say where the fit lost the dancer; `retarget --whole-clip`
+keeps those frames. A body fitted before 5.1.4 has no record: `fit-body --force` writes
+it again from GVHMR's cached stages in under a minute, the motion itself unchanged.
+
+`retarget --start 4.5 --end 120` uses that part of the clip only (seconds), from a video
+or a body: frames outside it are treated as frames with no person, so the export is cut
+to it — for an intro or an outro that is not part of the dance.
 
 **Many clips at once.** `retarget-batch` writes what `retarget --npz` writes, one
 `<video name>.g1.npz` per clip, for every video given or found in the folders given:
