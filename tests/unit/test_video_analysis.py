@@ -166,6 +166,30 @@ def test_a_second_open_comes_from_the_cache_without_building_an_engine(tmp_path:
     assert second.frames[4].people[0].track_id == 0
 
 
+def test_a_cached_analysis_from_before_still_figures_is_read_in_todays_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from alchemypose.core.schema import PoseResult
+    from alchemypose.core.topology import COCO_WHOLEBODY_133
+
+    painting = walker(0, x0=400)
+    frames = tuple(
+        PoseFrame(i, i / 30, (640, 480), (
+            replace(painting, keypoints=painting.keypoints + np.float32(0.2 * (i % 3)), track_id=0),
+            replace(walker(i), track_id=1),
+        ))
+        for i in range(40)
+    )
+    old = PoseResult(topology=COCO_WHOLEBODY_133, frames=frames, source="clip.mp4", model="fake-model")
+    monkeypatch.setattr(video_module, "load_cached", lambda *_a: old)
+    result, cached = cached_analysis(_clip(tmp_path), FakeFrameEngine, FakeReader(frames=40), preset="lite")
+    assert cached
+    assert result.frames[20].people[1].track_id == 0      # the walker, not the painting, is person 1
+    assert result.frames[20].people[0].track_id == 1
+
+
 def test_a_different_preset_or_interval_is_a_different_analysis(tmp_path: Path) -> None:
     clip = _clip(tmp_path)
     cached_analysis(clip, FakeFrameEngine, FakeReader(frames=3), preset="lite")

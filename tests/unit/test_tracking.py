@@ -6,6 +6,7 @@ import numpy as np
 
 from alchemypose.core.schema import PersonPose, PoseFrame
 from alchemypose.core.tracking import (
+    STILL_MIN_FRAMES,
     Tracker,
     absent_person,
     assign_tracks,
@@ -13,6 +14,7 @@ from alchemypose.core.tracking import (
     iou,
     keypoint_box,
     renumber_by_presence,
+    still_tracks,
     track_count,
 )
 
@@ -119,3 +121,49 @@ def test_an_absent_person_is_all_zero() -> None:
     person = absent_person(K)
     assert person.keypoints.shape == (K, 2)
     assert not person.scores.any()
+
+
+# ------------------------------------------------------------ still figures
+
+
+def _dancer(i: int) -> PersonPose:
+    """A body that moves: its keypoints swing a third of its height and more."""
+    base = _person(300, 100)
+    points = base.keypoints.copy()
+    points[:17] += np.column_stack([80 * np.sin(i / 3 + np.arange(17)), 70 * np.cos(i / 4 + np.arange(17))])
+    return replace(base, keypoints=points.astype(np.float32))
+
+
+def _painting(i: int) -> PersonPose:
+    """A figure on a wall: the same keypoints every frame, give or take a pixel of noise."""
+    base = _person(700, 50, score=0.35)
+    rng = np.random.default_rng(i)
+    return replace(base, keypoints=(base.keypoints + rng.normal(0, 1.0, base.keypoints.shape)).astype(np.float32))
+
+
+def test_a_painting_in_every_frame_is_still_and_numbered_after_the_dancer() -> None:
+    # The painting is detected first, so the tracker gave it id 0.
+    frames = tuple(_frame(i, replace(_painting(i), track_id=0), replace(_dancer(i), track_id=1)) for i in range(60))
+    assert still_tracks(frames) == frozenset({0})
+    ranked = renumber_by_presence(frames)
+    dancer = ranked[10].people[1]
+    assert dancer.track_id == 0
+    assert still_tracks(ranked) == frozenset({1})
+    assert renumber_by_presence(ranked) == ranked            # read again from a cache: unchanged
+
+
+def test_the_only_person_is_never_still_nor_is_everyone() -> None:
+    alone = tuple(_frame(i, replace(_painting(i), track_id=0)) for i in range(60))
+    assert still_tracks(alone) == frozenset()
+    two = tuple(_frame(i, replace(_painting(i), track_id=0), replace(_person(100, 400), track_id=1))
+                for i in range(60))
+    assert still_tracks(two) == frozenset()
+
+
+def test_a_short_track_is_not_judged_still() -> None:
+    frames = tuple(
+        _frame(i, replace(_dancer(i), track_id=0), *([replace(_painting(i), track_id=1)] if i < STILL_MIN_FRAMES - 1
+                                                     else []))
+        for i in range(60)
+    )
+    assert still_tracks(frames) == frozenset()

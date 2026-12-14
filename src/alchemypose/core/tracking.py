@@ -18,7 +18,10 @@ like with like keeps the overlap honest either way.
 
 Identity is renumbered at the end (:func:`assign_tracks`): the track present in
 the most frames becomes 0, the next 1, and so on, so "person 1" in a dance
-video is the dancer rather than whoever happened to be detected first.
+video is the dancer rather than whoever happened to be detected first. A still
+figure — a painted face on a wall, a poster, a statue — is in every frame too,
+so it is found by not moving (:func:`still_tracks`) and numbered after everyone
+who does.
 """
 
 from __future__ import annotations
@@ -36,6 +39,17 @@ BBox = tuple[float, float, float, float]
 
 #: Keypoints scoring below this do not count towards a person's extent.
 EXTENT_MIN_SCORE = 0.3
+#: A track whose body keypoints stay within this share of its height in the
+#: picture, over the whole clip, is a still figure. Measured on the clips to
+#: hand: the dancers' joints range 15-44% of their height (the Awa Odori women,
+#: the calmest, 15%), a mural's painted face 4-5%. Measured in the picture, not
+#: about the body's centre: a figure that does not move has only noise to move
+#: with, and on a low-scoring painting that noise is large about its centre (17%).
+STILL_SPREAD = 0.08
+#: Fewer frames than this do not say whether a track moves.
+STILL_MIN_FRAMES = 24
+#: The body keypoints (COCO's 17 come first in every topology here).
+_BODY = slice(0, 17)
 
 
 def keypoint_box(person: PersonPose, min_score: float = EXTENT_MIN_SCORE) -> BBox | None:
@@ -116,10 +130,41 @@ class Tracker:
         return ids
 
 
-def renumber_by_presence(frames: tuple[PoseFrame, ...]) -> tuple[PoseFrame, ...]:
-    """Dense track ids, ``0`` for the person in the most frames.
+def still_tracks(frames: tuple[PoseFrame, ...]) -> frozenset[int]:
+    """The track ids that never move in the picture: paintings, posters, statues (see ``STILL_SPREAD``).
 
-    Ties go to whoever appeared first. People without a track id are left alone.
+    A track counts once it is in ``STILL_MIN_FRAMES`` frames. Its body
+    keypoints' spread over the clip (5th to 95th percentile, per keypoint, the
+    median keypoint) is compared with its height in the picture. Never every
+    track — the only person in a clip, standing still, is still the person. A
+    moving camera moves a painting too, so it is not found then: the figure
+    keeps its chip, as before.
+    """
+    points: dict[int, list[F32]] = {}
+    for frame in frames:
+        for person in frame.people:
+            if person.track_id is not None:
+                points.setdefault(person.track_id, []).append(person.keypoints[_BODY])
+    still: set[int] = set()
+    for track_id, seen in points.items():
+        if len(seen) < STILL_MIN_FRAMES:
+            continue
+        stacked = np.stack(seen).astype(np.float64)
+        height = float(np.median(np.ptp(stacked[:, :, 1], axis=1)))
+        if height <= 0.0:
+            continue
+        spread = np.linalg.norm(np.percentile(stacked, 95, axis=0) - np.percentile(stacked, 5, axis=0), axis=1)
+        if float(np.median(spread)) < STILL_SPREAD * height:
+            still.add(track_id)
+    return frozenset() if len(still) == len(points) else frozenset(still)
+
+
+def renumber_by_presence(frames: tuple[PoseFrame, ...]) -> tuple[PoseFrame, ...]:
+    """Dense track ids, ``0`` for the person in the most frames; still figures (``still_tracks``) last.
+
+    Ties go to whoever appeared first. People without a track id are left
+    alone. Applying it again changes nothing, so a cached analysis made before
+    still figures were known is put in this order as it is read.
     """
     counts: Counter[int] = Counter()
     first_seen: dict[int, int] = {}
@@ -128,7 +173,8 @@ def renumber_by_presence(frames: tuple[PoseFrame, ...]) -> tuple[PoseFrame, ...]
             if person.track_id is not None:
                 counts[person.track_id] += 1
                 first_seen.setdefault(person.track_id, position)
-    order = sorted(counts, key=lambda tid: (-counts[tid], first_seen[tid]))
+    still = still_tracks(frames)
+    order = sorted(counts, key=lambda tid: (tid in still, -counts[tid], first_seen[tid]))
     mapping = {old: new for new, old in enumerate(order)}
     return tuple(
         replace(

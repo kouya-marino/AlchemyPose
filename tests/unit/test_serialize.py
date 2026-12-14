@@ -55,6 +55,7 @@ def test_json_is_self_describing() -> None:
     assert payload["topology"]["name"] == "coco_wholebody_133"
     assert len(payload["topology"]["keypoint_names"]) == 133
     assert payload["frames"][0]["image_size"] == [640, 480]
+    assert payload["still_tracks"] == []             # derived; a photograph has no still figure to tell
 
 
 def test_json_round_trip_preserves_empty_3d_slots() -> None:

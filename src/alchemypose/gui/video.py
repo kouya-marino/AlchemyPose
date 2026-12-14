@@ -5,8 +5,9 @@ The analysis runs once, in the background, over every frame (see
 it runs, the clip can already be played and scrubbed: frames that have been
 analysed draw their skeletons, frames that have not draw the photograph alone.
 When it finishes, people are renumbered by how much of the clip they are in,
-so "person 1" is whoever is on screen longest, and the smoothed copy used for
-drawing is computed once.
+so "person 1" is whoever is on screen longest, with still figures (a painting
+on the wall) after everyone who moves and given no chip; the smoothed copy used
+for drawing is computed once.
 
 Nothing here touches the stored result's coordinates; ``smoothed`` is a
 separate tuple that only the display reads.
@@ -29,7 +30,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from alchemypose.core.schema import PoseFrame, PoseResult
 from alchemypose.core.smoothing import smooth_frames
-from alchemypose.core.tracking import by_track
+from alchemypose.core.tracking import by_track, still_tracks
 from alchemypose.inference.video import AnalysisCancelled, FrameEngine, cached_analysis
 from alchemypose.media.video import VideoInfo, VideoReader, open_video
 
@@ -44,9 +45,11 @@ MIN_TRACK_FRAMES = 5
 def significant_tracks(frames: tuple[PoseFrame, ...]) -> int:
     """How many leading track ids are worth a chip.
 
-    Ids are dense and ordered by presence (``renumber_by_presence``), so the
-    significant ones are a prefix: count until the first that falls short.
+    Ids are dense and ordered by presence, still figures last
+    (``renumber_by_presence``), so the significant ones are a prefix: count
+    until the first that falls short or does not move.
     """
+    still = still_tracks(frames)
     counts: dict[int, int] = {}
     for frame in frames:
         for person in frame.people:
@@ -54,7 +57,7 @@ def significant_tracks(frames: tuple[PoseFrame, ...]) -> int:
                 counts[person.track_id] = counts.get(person.track_id, 0) + 1
     floor = max(MIN_TRACK_FRAMES, int(round(MIN_TRACK_SHARE * len(frames))))
     tracks = 0
-    while counts.get(tracks, 0) >= floor:
+    while counts.get(tracks, 0) >= floor and tracks not in still:
         tracks += 1
     return tracks
 

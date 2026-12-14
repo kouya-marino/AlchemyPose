@@ -137,6 +137,26 @@ def test_a_loaded_body_is_drawn_at_the_frame_on_screen_and_dropped_with_its_clip
     assert not window.body_follow_action.isEnabled()
 
 
+def test_the_skeleton_in_3d_is_the_bodys_own_while_a_body_is_shown(  # type: ignore[no-untyped-def]
+    qtbot, window, clip_file, tmp_path
+) -> None:
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
+    _load(qtbot, window, write_motion(tmp_path / "smplx.npz", frames=10, fps=12.0))
+    body = window.body.source
+    assert body is not None and window.body_skeleton_action.isEnabled()
+    window.transport.set_position(4)
+    drawn = window._result_3d().frames[0].people[0]
+    assert np.array_equal(drawn.keypoints_3d, body.skeleton(4))
+    hips = (drawn.keypoints_3d[11] + drawn.keypoints_3d[12]) / 2
+    assert hips == pytest.approx([0.0, 0.0, 0.0], abs=1e-6), "about the hips, as the video's 3D is"
+    window.body_skeleton_action.setChecked(False)
+    assert window._result_3d() is window._result, "off: the video's own 3D"
+    window.body_skeleton_action.setChecked(True)
+    window.transport.set_position(11)                                   # past the body's last frame
+    assert window._result_3d() is window._result
+
+
 def test_a_body_at_the_wrong_frame_rate_is_not_loaded(qtbot, window, clip_file, tmp_path) -> None:  # type: ignore[no-untyped-def]
     window.open_path(clip_file)
     qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
