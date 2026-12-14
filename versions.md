@@ -19,6 +19,11 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.1.3 — a body with the GPU busy · 5.1.3 · 2026-12-14
+
+`fit-body` runs GVHMR wholly on the CPU when another program has the GPU (or with
+`--cpu`), instead of refusing, and the window fits every video in a folder.
+
 ### v5.1.2 — the dancer, not the wall · 5.1.2 · 2026-12-14
 
 A painting on the wall is no longer a person to follow, a clip opened again shows its G1

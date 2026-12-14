@@ -209,10 +209,12 @@ class BodyFitter(QObject):
     stage = Signal(object)          # gvhmr.Stage
     done = Signal(object)           # Path of the body written
     failed = Signal(str)
+    noted = Signal(str)             # how it runs: all on the CPU, say, when the GPU is full
 
     _staged = Signal(object, int)
     _finished = Signal(object, int)
     _broke = Signal(str, int)
+    _noted = Signal(str, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -222,6 +224,7 @@ class BodyFitter(QObject):
         self._staged.connect(lambda s, g: self.stage.emit(s) if g == self._generation else None)
         self._finished.connect(lambda p, g: self.done.emit(p) if g == self._generation else None)
         self._broke.connect(lambda m, g: self.failed.emit(m) if g == self._generation else None)
+        self._noted.connect(lambda m, g: self.noted.emit(m) if g == self._generation else None)
 
     @property
     def running(self) -> bool:
@@ -245,7 +248,8 @@ class BodyFitter(QObject):
         def run() -> None:
             try:
                 path = gvhmr.fit(video, install=install, cancel=cancel,
-                                 on_stage=lambda s: self._staged.emit(s, generation))
+                                 on_stage=lambda s: self._staged.emit(s, generation),
+                                 on_note=lambda m: self._noted.emit(m, generation))
             except Exception as exc:  # noqa: BLE001 - reported, never raised into Qt
                 if not cancel.is_set():
                     self._broke.emit(str(exc), generation)

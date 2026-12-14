@@ -68,6 +68,77 @@ def _on_cpu(torch: object, active: bool) -> Iterator[None]:
         module.cuda, tensor.cuda = saved
 
 
+def _cpu_only() -> None:
+    """Run all of GVHMR on the CPU, the GPU hidden (``CUDA_VISIBLE_DEVICES`` empty).
+
+    For when another program has the GPU full, or there is none. GVHMR assumes
+    CUDA throughout — ``.cuda()`` on its models (one a Lightning module, with
+    its own), ``device="cuda"`` on new tensors, its tracker told ``cuda``,
+    checkpoints saved from the GPU, timers that synchronise it — so each is
+    sent to the CPU here, before any of its code is imported. Several times
+    slower than the GPU: about 9 s a frame on a 28-core laptop CPU
+    another program was also using.
+    """
+    import torch  # type: ignore[import-not-found]
+    import torch._dynamo  # type: ignore[import-not-found]  # noqa: F401 - before Event is replaced below
+    import torchvision  # type: ignore[import-not-found]  # noqa: F401
+    import ultralytics  # type: ignore[import-not-found]
+    from lightning_fabric.utilities.device_dtype_mixin import (  # type: ignore[import-not-found]
+        _DeviceDtypeModuleMixin,
+    )
+
+    cpu = torch.device("cpu")
+
+    def here(device: object) -> object:
+        return cpu if device is not None and "cuda" in str(device) else device
+
+    class Event:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            pass
+
+        def record(self, *_a: object, **_k: object) -> None:
+            pass
+
+        def elapsed_time(self, _other: object) -> float:
+            return 0.0
+
+    cuda = torch.cuda
+    cuda.is_available = lambda: True                       # the runner's own check; nothing reaches a GPU
+    cuda.mem_get_info = lambda *_a: (64 * 2**30, 64 * 2**30)
+    cuda.set_per_process_memory_fraction = lambda *_a, **_k: None
+    cuda.synchronize = lambda *_a, **_k: None
+    cuda.memory_allocated = lambda *_a, **_k: 0
+    cuda.max_memory_allocated = lambda *_a, **_k: 0
+    cuda.get_device_name = lambda *_a, **_k: "cpu"
+    cuda.Event = Event
+    for owner in (torch.nn.Module, torch.Tensor, _DeviceDtypeModuleMixin):
+        owner.cuda = lambda self, *_a, **_k: self
+    for owner in (torch.Tensor, torch.nn.Module):
+        moved = owner.to
+
+        def to(self: object, *a: object, _moved: object = moved, **k: object) -> object:
+            a = tuple(here(x) if isinstance(x, (str, torch.device)) else x for x in a)
+            if "device" in k:
+                k["device"] = here(k["device"])
+            return _moved(self, *a, **k)  # type: ignore[operator]
+
+        owner.to = to
+    for name in ("empty", "zeros", "ones", "randn", "rand", "tensor", "arange", "eye", "full", "linspace"):
+        made = getattr(torch, name)
+
+        def factory(*a: object, _made: object = made, **k: object) -> object:
+            if "device" in k:
+                k["device"] = here(k["device"])
+            return _made(*a, **k)  # type: ignore[operator]
+
+        setattr(torch, name, factory)
+    load = torch.load
+    torch.load = lambda f, *a, **k: load(f, *a[1:], **{**k, "map_location": "cpu"})
+    track = ultralytics.YOLO.track
+    ultralytics.YOLO.track = lambda self, *a, **k: track(self, *a, **{**k, "device": "cpu"})
+    torch.set_num_threads(max(1, (os.cpu_count() or 2) - 2))
+
+
 def rotations(axis_angle: np.ndarray) -> np.ndarray:
     """Rodrigues: ``(..., 3)`` axis-angle to ``(..., 3, 3)``."""
     angle = np.linalg.norm(axis_angle, axis=-1, keepdims=True)
@@ -154,7 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--images-on-cpu", action="store_true",
                         help="run the two large image models (ViTPose-H, HMR2's ViT-H) on the CPU: for a GPU "
                         "with little memory free, slower")
+    parser.add_argument("--cpu", action="store_true",
+                        help="run all of it on the CPU, the GPU hidden (CUDA_VISIBLE_DEVICES empty): for a GPU "
+                        "another program has full, or none; several times slower")
     args = parser.parse_args(argv)
+    if args.cpu:
+        if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
+            return _error("--cpu needs the GPU hidden: run with CUDA_VISIBLE_DEVICES set to nothing")
+        _cpu_only()
+        args.min_free_gb = 0.0
     try:
         return _run(args)
     except Exception as exc:
@@ -164,13 +243,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    import torch  # type: ignore[import-not-found]
+    import torch
 
     if not torch.cuda.is_available():
-        return _error("GVHMR needs a CUDA GPU, and its PyTorch sees none")
+        return _error("GVHMR's PyTorch sees no CUDA GPU: fit on the CPU instead (--cpu, several times slower)")
     free, total = (n / 2**30 for n in torch.cuda.mem_get_info())
     if free < args.min_free_gb:
-        return _error(f"only {free:.1f} GB of the GPU's {total:.1f} GB is free, and GVHMR needs about "
+        return _error(f"only {free:.2f} GB of the GPU's {total:.1f} GB is free, and GVHMR needs about "
                       f"{args.min_free_gb:.1f} GB; close other programs using it and try again")
     if args.images_on_cpu:
         # What is left goes to this process alone: running short, it fails

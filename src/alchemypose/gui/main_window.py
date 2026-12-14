@@ -98,6 +98,12 @@ def ask_gvhmr_folder(parent: QWidget) -> Path | None:
     return Path(name) if name else None
 
 
+def ask_fit_folder(parent: QWidget) -> Path | None:
+    """A folder dialog for the videos to fit bodies to."""
+    name = QFileDialog.getExistingDirectory(parent, "Fit a body to every video in this folder")
+    return Path(name) if name else None
+
+
 def ask_replace_body(parent: QWidget, path: Path) -> bool:
     """Whether to fit again over the body already beside the clip."""
     from PySide6.QtWidgets import QMessageBox
@@ -254,6 +260,10 @@ class MainWindow(QMainWindow):
         self.body_model_prompt: Callable[[QWidget], Path | None] = ask_body_model
         self.gvhmr_prompt: Callable[[QWidget], Path | None] = ask_gvhmr_folder
         self.replace_body_prompt: Callable[[QWidget, Path], bool] = ask_replace_body
+        self.fit_folder_prompt: Callable[[QWidget], Path | None] = ask_fit_folder
+        #: The videos of a folder still to fit, and what became of those done (``_fit_folder``).
+        self._fit_queue: list[Path] = []
+        self._fit_tally: dict[str, int] | None = None
         self._body_model_path: Path | None = None
         self._body_frame: tuple[int, tuple[float, float] | None] | None = None
         self._body_automatic = False
@@ -374,6 +384,7 @@ class MainWindow(QMainWindow):
         self.fitter.stage.connect(self._on_fit_stage)
         self.fitter.done.connect(self._on_fit_done)
         self.fitter.failed.connect(self._on_fit_failed)
+        self.fitter.noted.connect(lambda message: self.set_status(f"Body fit: {message}."))
         self.robot.progress.connect(self._on_robot_progress)
         self.robot.motion_ready.connect(self._on_robot_motion)
         self.robot_view.timing_changed.connect(self.robot.set_timing)
@@ -749,6 +760,11 @@ class MainWindow(QMainWindow):
             "as <name>.smplx.npz; it loads when done"
         )
         self.body_fit_action.triggered.connect(self._fit_body)
+        self.body_fit_folder_action = QAction("Fit bodies to every video in a folder…", self)
+        self.body_fit_folder_action.setToolTip(
+            "Fit a body with GVHMR to each video in a folder that has none beside it yet, one after another"
+        )
+        self.body_fit_folder_action.triggered.connect(self._fit_folder)
         self.body_show_action = QAction("Show the body in 3D", self)
         self.body_show_action.setCheckable(True)
         self.body_show_action.setChecked(True)
@@ -766,7 +782,8 @@ class MainWindow(QMainWindow):
         self.body_skeleton_action.toggled.connect(lambda _on: self._refresh_3d())
         self.body_drop_action = QAction("Remove the body", self)
         self.body_drop_action.triggered.connect(self._drop_body)
-        for action in (self.body_fit_action, self.body_load_action, self.body_show_action, self.body_skeleton_action,
+        for action in (self.body_fit_action, self.body_fit_folder_action, self.body_load_action, self.body_show_action,
+                       self.body_skeleton_action,
                        self.body_follow_action, self.body_drop_action):
             menu.addAction(action)
         self._update_body_actions()
@@ -799,20 +816,49 @@ class MainWindow(QMainWindow):
 
     def _fit_body(self) -> None:
         """Fit a body to the open clip with the user's GVHMR (or stop the fit under way)."""
-        if self.fitter.running:
-            self.fitter.stop()
-            if self.progress.active == self._FIT_LABEL:
-                self.progress.finish("stopped")
-            self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
-            self.set_status("Body fit stopped: nothing was written.")
-            return
-        if self.fitter.stopping:
-            self.set_status("The last body fit is still stopping: try again in a moment.")
+        if self._stop_fitting():
             return
         path = self.video.path if self.video.is_open else None
         if path is None:
             self.set_status("Open a video first: GVHMR fits a body to a video.")
             return
+        from alchemypose.inference import gvhmr
+
+        install = self._gvhmr_install()
+        if install is None:
+            return
+        target = gvhmr.beside(path)
+        if target.exists() and not self.replace_body_prompt(self, target):
+            return
+        self._fit_queue, self._fit_tally = [], None
+        self._start_fit(path, install)
+
+    def _fit_folder(self) -> None:
+        """Fit a body to every video in a folder that has none beside it yet, one after another (or stop)."""
+        if self._stop_fitting():
+            return
+        folder = self.fit_folder_prompt(self)
+        if folder is None:
+            return
+        from alchemypose.inference import gvhmr
+        from alchemypose.media.video import is_video_path
+
+        videos = sorted(p for p in Path(folder).iterdir() if p.is_file() and is_video_path(p))
+        waiting = [v for v in videos if not gvhmr.beside(v).exists()]
+        if not waiting:
+            self.set_status(f"No video in {folder} without a body beside it ({len(videos)} with one)."
+                            if videos else f"No videos in {folder}.")
+            return
+        install = self._gvhmr_install()
+        if install is None:
+            return
+        self._fit_tally = {"fitted": 0, "skipped": len(videos) - len(waiting), "failed": 0, "count": len(waiting)}
+        self._fit_queue = waiting[1:]
+        self._fit_install = install
+        self._start_fit(waiting[0], install)
+
+    def _gvhmr_install(self) -> object | None:
+        """The user's GVHMR install, asked for once and remembered; ``None`` (and a status line) if unusable."""
         from alchemypose import settings
         from alchemypose.inference import gvhmr
 
@@ -820,38 +866,87 @@ class MainWindow(QMainWindow):
         if install is None:
             folder = self.gvhmr_prompt(self)
             if folder is None:
-                return
+                return None
             install = gvhmr.find_install(folder)
             if install is None:
                 self.set_status(f"{folder} is not a GVHMR folder (no tools/demo/demo.py): see README, "
                                 "'Fit a body with GVHMR'.")
-                return
+                return None
             settings.remember(settings.GVHMR, install.folder)
         lacking = install.missing()
         if lacking:
             self.set_status(f"GVHMR at {install.folder} is missing " + "; ".join(lacking))
-            return
-        target = gvhmr.beside(path)
-        if target.exists() and not self.replace_body_prompt(self, target):
-            return
+            return None
+        return install
+
+    def _start_fit(self, path: Path, install: object) -> None:
+        from alchemypose.inference import gvhmr
+
         self._fit_video = path
         self.body_fit_action.setText("Stop fitting the body")
+        self.body_fit_folder_action.setText("Stop fitting the bodies")
         self.progress.start(self._FIT_LABEL, len(gvhmr.STAGES))
         self.fitter.fit(path, install)
+
+    def _stop_fitting(self) -> bool:
+        """Stop the fit under way, and any folder still queued; whether there was one to stop."""
+        if self.fitter.running:
+            self.fitter.stop()
+            if self.progress.active == self._FIT_LABEL:
+                self.progress.finish("stopped")
+            queued = len(self._fit_queue)
+            self._fit_queue, self._fit_tally = [], None
+            self._reset_fit_actions()
+            self.set_status("Body fit stopped: nothing was written for that clip"
+                            + (f", and {queued} more were not started." if queued else "."))
+            return True
+        if self.fitter.stopping:
+            self.set_status("The last body fit is still stopping: try again in a moment.")
+            return True
+        return False
+
+    def _reset_fit_actions(self) -> None:
+        self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
+        self.body_fit_folder_action.setText("Fit bodies to every video in a folder…")
+
+    def _next_fit(self, outcome: str) -> bool:
+        """Count ``outcome`` for the folder under way and start its next video; whether one was started."""
+        tally = self._fit_tally
+        if tally is None:
+            return False
+        tally[outcome] += 1
+        if self._fit_queue:
+            self._start_fit(self._fit_queue.pop(0), self._fit_install)
+            return True
+        self._fit_tally = None
+        self._reset_fit_actions()
+        self.set_status(f"Bodies fitted: {tally['fitted']} fitted, {tally['skipped']} had one already, "
+                        f"{tally['failed']} failed.")
+        return False
 
     def _on_fit_stage(self, stage: object) -> None:
         from alchemypose.inference.gvhmr import Stage
 
         assert isinstance(stage, Stage)
+        name = stage.name
+        tally = self._fit_tally
+        if tally is not None:
+            done = tally["fitted"] + tally["failed"] + 1
+            name = f"{getattr(self, '_fit_video', Path('')).name} ({done}/{tally['count']}): {name}"
         if self.progress.active in ("", self._FIT_LABEL):     # never over the clip's own analysis
-            self.progress.stage(self._FIT_LABEL, stage.index, stage.count, stage.name)
+            self.progress.stage(self._FIT_LABEL, stage.index, stage.count, name)
 
     def _on_fit_done(self, path: object) -> None:
         assert isinstance(path, Path)
         if self.progress.active == self._FIT_LABEL:
             self.progress.finish(path.name)
-        self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
-        if not self.video.is_open or self.video.path != getattr(self, "_fit_video", None):
+        fitted = getattr(self, "_fit_video", None)
+        if self._fit_tally is not None:
+            if self._next_fit("fitted") or not (self.video.is_open and self.video.path == fitted):
+                return                  # the folder carries on; the open clip's body loads below if it was this one
+        else:
+            self._reset_fit_actions()
+        if not self.video.is_open or self.video.path != fitted:
             self.set_status(f"Body saved as {path} (its clip is no longer open).")
             return
         self._drop_body()
@@ -865,7 +960,12 @@ class MainWindow(QMainWindow):
     def _on_fit_failed(self, message: str) -> None:
         if self.progress.active == self._FIT_LABEL:
             self.progress.finish(f"failed: {message}")
-        self.body_fit_action.setText("Fit a body to this clip with GVHMR…")
+        failed = getattr(self, "_fit_video", Path(""))
+        if self._fit_tally is not None:
+            self.set_status(f"Body fit failed for {failed.name}: {message}")
+            self._next_fit("failed")
+            return
+        self._reset_fit_actions()
         self.set_status(f"Body fit failed: {message}")
 
     def _load_body(self) -> None:

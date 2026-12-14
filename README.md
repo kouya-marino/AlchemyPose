@@ -1,6 +1,6 @@
 # AlchemyPose
 
-[![PyPI](https://img.shields.io/badge/PyPI-v5.1.2-blue.svg)](https://pypi.org/project/alchemypose/)
+[![PyPI](https://img.shields.io/badge/PyPI-v5.1.3-blue.svg)](https://pypi.org/project/alchemypose/)
 [![Python 3.12 | 3.13 | 3.14](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
@@ -16,7 +16,7 @@ leg, the face on its own.
 
 ![The AlchemyPose window playing a street-dance clip: the dancer with her keypoints drawn on the video, her fitted SMPL-X body in 3D, and the Unitree G1 dancing the same moves](https://raw.githubusercontent.com/kouya-marino/AlchemyPose/main/assets/demo.gif)
 
-> **5.1.2 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
+> **5.1.3 — photographs, video, webcam, 3D and the Unitree G1.** `pip install alchemypose`, type
 > `alchemypose`, and the window opens. Every person in the photograph you drop in
 > comes back with 133 keypoints on a zoomable canvas, driven by a layer tree, preset
 > chips and a confidence slider. The face resolves from contours to individual points
@@ -105,7 +105,7 @@ alchemypose
 ```
 
 The second line opens the window: `alchemypose` on its own is the application.
-`alchemypose --version` prints `5.1.2`, and the subcommands further down do the same
+`alchemypose --version` prints `5.1.3`, and the subcommands further down do the same
 work with no window at all.
 
 Long jobs — a clip's analysis, the G1's retarget, loading the G1 or a fitted body — show
@@ -249,7 +249,10 @@ and is never the person the G1 follows; the JSON export lists its id under
 `still_tracks`, and its keypoints stay in the data. On the clips to hand the dancers'
 joints range 15–44% of their height (the Awa Odori women, the calmest dance, 15%) and a
 painted face 4–5%. The only person in a clip is never counted still, however still they
-stand, and a camera that pans moves a painting too, so then it keeps its chip as before.
+stand. A slight pan does not hide it — on a second clip of the same court, the camera
+drifting so that the mural moves 10% of its height, its keypoints still span 5% and it is
+still left out — but a camera that pans further moves a painting too, and then it keeps
+its chip as before.
 An analysis cached by an earlier version is put in this order as it is read.
 
 `Space` plays and pauses, `←` / `→` step a frame, and the slider *is* the frame
@@ -734,6 +737,9 @@ $ alchemypose fit-body clips/                # every video in the folder; ones w
 
 or, in the window, *Body → Fit a body to this clip with GVHMR…*, which runs in the
 background with a progress bar (the same item stops it) and loads the body when done.
+*Since 5.1.3*, *Body → Fit bodies to every video in a folder…* does the same for each
+video in a folder that has no body beside it yet, one after another, and says at the end
+how many it fitted, skipped and could not fit; the same item stops the rest.
 GVHMR is not part of this package and is never installed by it: its licence allows
 educational, research and non-profit use only, and it needs your own SMPL and SMPL-X
 models. Install it yourself, in its own environment, and AlchemyPose runs it there as a
@@ -758,8 +764,13 @@ clip of any length (on an RTX 4070 laptop: a 1616-frame clip in 4 minutes, a 409
 one in 10, peaking at 3.1 GB); with
 less — another program training on it, say — its two large image models (ViTPose-H and
 HMR2's ViT-H) run on the CPU instead and the rest on what the GPU has left, capped so
-that if anything runs short it is the fit, not the other program; below 1.2 GB it does
-not start, and says which program holds the GPU. All of this is checked with
+that if anything runs short it is the fit, not the other program. *Since 5.1.3*, below
+1.2 GB all of GVHMR runs on the CPU with the GPU hidden from it (`CUDA_VISIBLE_DEVICES`
+empty), so nothing it does can reach the other program's memory, and the status says
+which program holds the GPU; `fit-body --cpu` asks for this on any machine, with or
+without an NVIDIA GPU. It is several times slower — about 9 s a frame on a 28-core
+laptop CPU that a training run was also using (a 326-frame clip in 49 minutes) — but it
+runs. (5.1.2 refused below 1.2 GB.) All of this is checked with
 `nvidia-smi` before GVHMR touches the GPU. GVHMR's world is y up; the body is turned z up,
 as PromptHMR's are, so everything above reads it the same way. The camera is taken as
 still (`--moving-camera` estimates its turn). Each video's intermediate steps are kept
@@ -1095,16 +1106,16 @@ ALCHEMYPOSE_BM_GOLDEN=/path/to/golden pytest -m golden   # BeyondMimic export vs
 ALCHEMYPOSE_SMPLX_MODEL=/path/to/SMPLX_NEUTRAL.npz pytest tests/unit/test_body_model.py   # your SMPL-X model
 ```
 
-At the time of writing that is 895 tests. On a machine with the weights cached they
+At the time of writing that is 899 tests. On a machine with the weights cached they
 all pass, bar the two that need CoreML and skip anywhere else — measured on Linux,
-893 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
+897 passed and 2 skipped, with `ALCHEMYPOSE_BM_GOLDEN` and `ALCHEMYPOSE_SMPLX_MODEL` set. Two are marked `golden`:
 they compare the BeyondMimic export with what BeyondMimic's own converter wrote in
 Isaac Lab, from files that are not in this repository; without that variable they skip. Two more check the foot, head,
 face and fingertip points on MPI's SMPL-X model itself, which is not in this repository either, when
 `ALCHEMYPOSE_SMPLX_MODEL` points at your copy. Twelve are marked `models` — two in `tests/unit`, ten in
 `tests/integration` — and check the cache rather than downloading anything, and one
 README test compares the stated download size against the cached files, so without
-weights (and without the golden files or the SMPL-X model) the same Linux run reports 876 passed and 19
+weights (and without the golden files or the SMPL-X model) the same Linux run reports 880 passed and 19
 skipped (the extra two of the fifteen weight-dependent ones parse the
 cached G1 meshes and play a motion through MuJoCo, which needs them). The robot tests need no network: the G1's URDF is a test fixture,
 with Unitree's licence beside it, and MuJoCo's link poses for it are recorded there. The video tests encode

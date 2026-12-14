@@ -9,6 +9,35 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.1.3] — 2026-12-14
+
+A body can be fitted while another program has the GPU, and a folder of clips from the window.
+
+### Added
+
+- **`fit-body` runs all of GVHMR on the CPU** when `nvidia-smi` says less than 1.2 GB of
+  the GPU is free, instead of refusing; `--cpu` asks for it on any machine. The GPU is
+  hidden from GVHMR (`CUDA_VISIBLE_DEVICES` empty), so nothing it does can reach another
+  program's memory; the runner sends GVHMR's CUDA-only calls (`.cuda()` on its models, a
+  Lightning module's own, `device="cuda"`, its tracker's device, checkpoints saved from
+  the GPU, its timers) to the CPU before importing it. Several times slower: about 9 s a frame on a laptop CPU a training run was also
+  using (a 326-frame clip in 49 minutes), plus some 4 minutes to load the models. The window says why it went to the CPU, and who holds the GPU.
+- **Body → Fit bodies to every video in a folder…** fits each video in a folder that has
+  no body beside it, one after another, carries on past a failure, and says at the end
+  how many it fitted, skipped and could not fit; the same item stops the rest.
+
+### Changed
+
+- GPU memory in `fit-body`'s messages has two decimals: "only 1.17 GB free … needs about
+  1.2 GB", where 5.1.2 said "only 1.2 GB free … needs about 1.2 GB".
+- A GVHMR whose PyTorch sees no CUDA GPU says to fit on the CPU.
+
+### Measured
+
+Still figures under a slight pan: on the second Mixkit clip of the same court (51304) the
+camera drifts so that the mural moves 10% of its height; its keypoints span 5% (in both presets) and it is
+still left out, the dancer's 34%. No rule change.
+
 ## [5.1.2] — 2026-12-14
 
 The dancer, not the wall; the G1 at once on a second open; the skeleton on the body.
