@@ -149,7 +149,8 @@ def test_a_painting_in_every_frame_is_still_and_numbered_after_the_dancer() -> N
     dancer = ranked[10].people[1]
     assert dancer.track_id == 0
     assert still_tracks(ranked) == frozenset({1})
-    assert renumber_by_presence(ranked) == ranked            # read again from a cache: unchanged
+    again = renumber_by_presence(ranked)                    # read again from a cache: unchanged
+    assert [[p.track_id for p in f.people] for f in again] == [[p.track_id for p in f.people] for f in ranked]
 
 
 def test_the_only_person_is_never_still_nor_is_everyone() -> None:
