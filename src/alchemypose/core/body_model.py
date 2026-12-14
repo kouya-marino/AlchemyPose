@@ -28,7 +28,7 @@ or heel that changes its position by millimetres.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -229,10 +229,25 @@ class BodyMotion:
     pose_body: F64             # (T, 63), axis-angle per body joint
     trans: F64                 # (T, 3), metres
     fps: float
+    #: (T,) whether the fitter saw the person in each frame (``fit-body`` writes it: GVHMR holds
+    #: its last box where it lost them); ``None``, every frame, for a file without it.
+    tracked: NDArray[np.bool_] | None = None
 
     @property
     def frames(self) -> int:
         return len(self.root_orient)
+
+    def everywhere(self) -> BodyMotion:
+        """This motion with every frame taken as seen (``retarget --whole-clip``)."""
+        return replace(self, tracked=None)
+
+    def lost_spans(self) -> list[tuple[int, int]]:
+        """The ``(first, last)`` frames of each run the fitter did not see the person in."""
+        if self.tracked is None:
+            return []
+        lost = np.r_[False, ~self.tracked, False].astype(np.int8)
+        edges = np.flatnonzero(np.diff(lost))
+        return [(int(a), int(b) - 1) for a, b in zip(edges[::2], edges[1::2], strict=True)]
 
     @classmethod
     def load(cls, path: Path) -> BodyMotion:
@@ -250,6 +265,7 @@ class BodyMotion:
                 betas = np.asarray(data["betas"], dtype=np.float64).reshape(-1)
                 trans = np.asarray(data["trans"], dtype=np.float64)
                 fps = float(data["mocap_frame_rate"]) if "mocap_frame_rate" in data.files else 0.0
+                tracked = np.asarray(data["tracked"], dtype=bool).reshape(-1) if "tracked" in data.files else None
         except BodyModelError:
             raise
         except (OSError, ValueError) as exc:
@@ -264,7 +280,9 @@ class BodyMotion:
             raise BodyModelError(f"{path.name} has {count} frame(s); a motion needs at least 2")
         if not fps > 0.0:
             raise BodyModelError(f"{path.name} has no mocap_frame_rate")
-        return cls(betas=betas, root_orient=root, pose_body=body, trans=trans, fps=fps)
+        if tracked is not None and (tracked.shape != (count,) or not tracked.any()):
+            tracked = None                          # not one per frame, or never seen: not to be trusted
+        return cls(betas=betas, root_orient=root, pose_body=body, trans=trans, fps=fps, tracked=tracked)
 
 
 def _rotations(axis_angle: F64) -> F64:
@@ -382,10 +400,15 @@ def to_frames(model: BodyModel, motion: BodyMotion, first_frame: int = 0) -> tup
 
     There is no image: the 2D keypoints are zeros, and everything that reads a
     person from a world-space source uses the 3D (see ``robot.retarget.foot_plant``).
-    ``first_frame`` is the video frame the motion's first frame shows.
+    ``first_frame`` is the video frame the motion's first frame shows. A frame
+    the fitter did not see the person in (``BodyMotion.tracked``) has no
+    person, as a video frame without them has: the retarget holds the pose
+    there, and an export leaves such frames out at either end and fills them
+    in between (``robot.export``).
     """
     points, scores = wholebody(model, pose(model, motion))
     flat = np.zeros((points.shape[1], 2), dtype=np.float32)
+    seen = np.ones(motion.frames, dtype=bool) if motion.tracked is None else motion.tracked
     return tuple(
         PoseFrame(
             frame_index=first_frame + t,
@@ -396,13 +419,13 @@ def to_frames(model: BodyModel, motion: BodyMotion, first_frame: int = 0) -> tup
                     keypoints=flat, scores=scores, track_id=0,
                     keypoints_3d=points[t].astype(np.float32), space_2d=Space.IMAGE_PX, space_3d=Space.WORLD_M,
                 ),
-            ),
+            ) if seen[t] else (),
         )
         for t in range(motion.frames)
     )
 
 
-def facing_world(points: F64) -> F64:
+def facing_world(points: F64, seen: NDArray[np.bool_] | None = None) -> F64:
     """The rotation about the vertical that turns the dancer's median facing to +x (forward).
 
     A fitted body's world has gravity on z, but its x axis points wherever the
@@ -410,8 +433,11 @@ def facing_world(points: F64) -> F64:
     G1 exported from it faced backwards. A video's 3D is turned so that
     forward is towards the camera, which a dancer mostly faces; this turns a
     fitted body so that forward is where it mostly faces, by the circular
-    median of its hips' facing. ``points`` are ``wholebody`` points, z up.
+    median of its hips' facing. ``points`` are ``wholebody`` points, z up;
+    ``seen`` keeps to the frames the fitter saw the person in.
     """
+    if seen is not None and seen.any():
+        points = points[seen]
     at = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
     left = points[:, at["left_hip"]] - points[:, at["right_hip"]]
     forward = np.cross(left, np.array([0.0, 0.0, 1.0]))       # left x up = forward

@@ -399,3 +399,14 @@ def test_a_linked_clip_gets_its_body_beside_the_link_the_user_opened(
 def test_awkward_video_names_reach_gvhmr_as_a_quoted_path_and_a_fixed_name() -> None:
     quoted = runner._quoted(Path("/tmp/a b/it's (1)/x=2,y/阿波"))
     assert quoted == "'/tmp/a b/it\\'s (1)/x=2,y/阿波'"
+
+
+def test_frames_where_gvhmr_held_its_box_are_the_ones_it_did_not_see() -> None:
+    rng = np.random.default_rng(3)
+    boxes = rng.uniform(100, 500, (20, 4))
+    boxes[15:] = boxes[14]                        # lost after frame 14: the box held to the end
+    boxes[:4] = boxes[4]                          # and not yet found before frame 4
+    boxes[9] = boxes[8]                           # one repeat alone: not taken for a loss
+    tracked = runner.tracked_frames(boxes)
+    assert list(np.flatnonzero(~tracked)) == [0, 1, 2, 3, 15, 16, 17, 18, 19]
+    assert runner.tracked_frames(rng.uniform(0, 1, (30, 4))).all()

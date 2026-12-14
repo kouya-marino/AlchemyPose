@@ -351,3 +351,16 @@ def test_stopping_a_folder_fit_starts_no_more(qtbot, window, tmp_path, monkeypat
     qtbot.waitUntil(lambda: not window.fitter.stopping, timeout=5000)
     qtbot.wait(100)
     assert started == ["a.mp4"]
+
+
+def test_frames_the_fitter_lost_are_not_drawn_and_are_named(qtbot, window, clip_file, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    window.open_path(clip_file)
+    qtbot.waitUntil(lambda: window.video.result is not None, timeout=5000)
+    tracked = np.ones(12, dtype=bool)
+    tracked[9:] = False
+    _load(qtbot, window, write_motion(tmp_path / "smplx.npz", frames=12, fps=12.0, tracked=tracked))
+    body = window.body.source
+    assert body is not None and body.lost == [(9, 11)]
+    assert "lost the dancer at 0.8–1.0 s: left out" in window.status
+    assert body.mesh(4) is not None and body.mesh(10) is None and body.skeleton(10) is None
+    assert body.frames[10].people == () and body.frames[4].people
