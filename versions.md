@@ -19,6 +19,12 @@ scheduled for 1.0.0. That mistake is not worth repeating.
 
 ## Shipped
 
+### v5.1.4 — only what was seen · 5.1.4 · 2026-12-15
+
+GVHMR's fits record the frames it actually saw the dancer in, and the rest — an outro, a
+dancer gone — is left out of the retarget; `retarget --start/--end` cut a clip to its
+dance. BOOMPALA's twelve crossings were all its outro.
+
 ### v5.1.3 — a body with the GPU busy · 5.1.3 · 2026-12-14
 
 `fit-body` runs GVHMR wholly on the CPU when another program has the GPU (or with

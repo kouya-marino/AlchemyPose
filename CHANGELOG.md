@@ -9,6 +9,34 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [5.1.4] — 2026-12-15
+
+What GVHMR did not see is left out, and a clip can be cut to its dance.
+
+### Added
+
+- **`fit-body` records which frames GVHMR saw the dancer in** (`tracked` in the
+  `.smplx.npz`). GVHMR holds its person's box still, to the last digit, before its track
+  starts and after it ends, and goes on fitting a body there; those held frames are the
+  ones it did not see (`gvhmr_runner.tracked_frames`, three or more identical boxes in a
+  row). On every clip fitted so far it finds only BOOMPALA's outro (frames 3544–4090,
+  from 118.1 s: four tiny dancers in a grid) and the last 11 frames of the Awa Odori men's
+  clip (from 52.5 s, the dancer leaving).
+- **Those frames have no person** (`BodyMotion.tracked`, `to_frames`): the retarget holds
+  the pose there, the export cuts them at either end and fills them in between, as for a
+  video; the body's facing and its turn onto the video's 3D are fitted without them, and
+  the window does not draw the body there. `retarget` and the window name the lost
+  stretches; `retarget --whole-clip` keeps them. `fit-body --force` re-writes a body
+  fitted before from GVHMR's cached stages in under a minute, its motion unchanged.
+- **`retarget --start/--end`** (seconds) use part of a clip, from a video or a body.
+
+### Measured
+
+BOOMPALA from its GVHMR body: 12 unresolved crossings → 0, slowed 2.14× → 1.19×. The men's
+Awa Odori clip from its GVHMR body: 0 → 0, slowed 2.47× → 1.85×, the 5.1.1 last resort no
+longer needed there (its 52.8 s crossing was in the lost frames). Bodies without lost
+frames, and PromptHMR's (which have no record), retarget as before.
+
 ## [5.1.3] — 2026-12-14
 
 A body can be fitted while another program has the GPU, and a folder of clips from the window.
